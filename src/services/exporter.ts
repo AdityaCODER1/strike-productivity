@@ -3,24 +3,45 @@ import {
   CategoryConfig,
   ChapterStudyState,
   DEFAULT_CATEGORIES,
+  DEFAULT_REVISION_GEMINI_MODEL,
   DEFAULT_STUDY_SETTINGS,
+  DailyRevisionPlan,
   DoubtItem,
   LogEntry,
   MISTAKE_TYPE_META,
   MistakeItem,
+  RevisionChecklistItem,
   StrikeExportPayload,
   StudySettings,
   TaskItem,
   isValidMistakeType,
+  isValidRevisionActionMode,
+  isValidRevisionBudgetPreset,
+  isValidRevisionConfidence,
 } from '../types/models';
 import { sortLogsForDisplay, sortTasksForDisplay } from '../state/taskLogLogic';
 import { toDateKey } from '../utils/date';
+
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function hasChapterRevisionMetadata(state?: ChapterStudyState | null): boolean {
+  if (!state) return false;
+  return (
+    state.revisionEnrolled !== undefined ||
+    (state.revisionCount ?? 0) > 0 ||
+    Boolean(state.lastRevisedDateKey) ||
+    Boolean(state.nextDueDateKey) ||
+    state.revisionIntervalDays !== undefined ||
+    Boolean(state.lastConfidence)
+  );
+}
 
 export interface StudyExportExtras {
   chapterProgress?: Record<string, ChapterStudyState>;
   doubts?: DoubtItem[];
   mistakes?: MistakeItem[];
   studySettings?: StudySettings;
+  revisionPlans?: Record<string, DailyRevisionPlan>;
 }
 
 export function buildExportPayload(
@@ -30,6 +51,11 @@ export function buildExportPayload(
   now: Date = new Date(),
   extras?: StudyExportExtras
 ): StrikeExportPayload {
+  const hasV4Revision = Boolean(
+    extras &&
+      ((extras.revisionPlans && Object.keys(extras.revisionPlans).length > 0) ||
+        Object.values(extras.chapterProgress ?? {}).some(hasChapterRevisionMetadata))
+  );
   const hasMistakes = Boolean(extras?.mistakes && extras.mistakes.length > 0);
   const hasV2Extras = Boolean(
     extras &&
@@ -39,7 +65,7 @@ export function buildExportPayload(
   );
 
   return {
-    version: hasMistakes ? 3 : hasV2Extras ? 2 : 1,
+    version: hasV4Revision ? 4 : hasMistakes ? 3 : hasV2Extras ? 2 : 1,
     exportedAt: now.toISOString(),
     app: 'Strike',
     tasks: sortTasksForDisplay(tasks),
@@ -49,6 +75,9 @@ export function buildExportPayload(
     ...(extras?.doubts ? { doubts: extras.doubts } : {}),
     ...(extras?.mistakes ? { mistakes: extras.mistakes } : {}),
     ...(extras?.studySettings ? { studySettings: extras.studySettings } : {}),
+    ...(extras?.revisionPlans && Object.keys(extras.revisionPlans).length > 0
+      ? { revisionPlans: extras.revisionPlans }
+      : {}),
   };
 }
 
@@ -209,6 +238,25 @@ export function serializeToMarkdown(
     }
   }
 
+  const revisedChapters = Object.values(extras?.chapterProgress ?? {})
+    .filter((p) => (p.revisionCount ?? 0) > 0 || Boolean(p.lastRevisedDateKey) || Boolean(p.nextDueDateKey))
+    .sort((a, b) => (a.nextDueDateKey ?? '9999-99-99').localeCompare(b.nextDueDateKey ?? '9999-99-99'));
+  if (revisedChapters.length > 0) {
+    lines.push('## Revision Tracker', '');
+    for (const p of revisedChapters) {
+      const ch = getChapterById(p.chapterId);
+      if (!ch) continue;
+      const cycle = `R${p.revisionCount ?? 0}`;
+      const lastStr = p.lastRevisedDateKey ? ` · Last revised ${p.lastRevisedDateKey}` : '';
+      const dueStr = p.nextDueDateKey ? ` · Next due ${p.nextDueDateKey}` : '';
+      const confStr = p.lastConfidence ? ` (${p.lastConfidence})` : '';
+      lines.push(
+        `- **${getSubjectMeta(ch.subjectId).name} Cl.${ch.classLevel} — ${ch.title}**: ${cycle}${lastStr}${dueStr}${confStr}`
+      );
+    }
+    lines.push('');
+  }
+
   return `${lines.join('\n').trim()}\n`;
 }
 
@@ -231,7 +279,7 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
       const scheduledForDateKey =
         bucket === 'tomorrow' &&
         typeof t.scheduledForDateKey === 'string' &&
-        /^\d{4}-\d{2}-\d{2}$/.test(t.scheduledForDateKey)
+        DATE_KEY_RE.test(t.scheduledForDateKey)
           ? t.scheduledForDateKey
           : undefined;
       return {
@@ -293,6 +341,28 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
     for (const [key, val] of Object.entries(parsed.chapterProgress)) {
       const chap = getChapterById(val?.chapterId || key);
       if (!chap || !val) continue;
+      const revisionCount =
+        typeof val.revisionCount === 'number' && Number.isFinite(val.revisionCount) && val.revisionCount >= 0
+          ? Math.floor(val.revisionCount)
+          : undefined;
+      const revisionIntervalDays =
+        typeof val.revisionIntervalDays === 'number' &&
+        Number.isFinite(val.revisionIntervalDays) &&
+        val.revisionIntervalDays >= 1
+          ? Math.floor(val.revisionIntervalDays)
+          : undefined;
+      const lastRevisedDateKey =
+        typeof val.lastRevisedDateKey === 'string' && DATE_KEY_RE.test(val.lastRevisedDateKey)
+          ? val.lastRevisedDateKey
+          : undefined;
+      const nextDueDateKey =
+        typeof val.nextDueDateKey === 'string' && DATE_KEY_RE.test(val.nextDueDateKey)
+          ? val.nextDueDateKey
+          : undefined;
+      const lastConfidence = isValidRevisionConfidence(val.lastConfidence)
+        ? val.lastConfidence
+        : undefined;
+
       chapterProgress[chap.id] = {
         chapterId: chap.id,
         subjectId: chap.subjectId,
@@ -323,6 +393,14 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
           typeof val.doubtsSummaryUpdatedAt === 'number' ? val.doubtsSummaryUpdatedAt : undefined,
         doubtsSummaryCount:
           typeof val.doubtsSummaryCount === 'number' ? val.doubtsSummaryCount : undefined,
+        ...(typeof val.revisionEnrolled === 'boolean'
+          ? { revisionEnrolled: val.revisionEnrolled }
+          : {}),
+        ...(revisionCount !== undefined ? { revisionCount } : {}),
+        ...(lastRevisedDateKey ? { lastRevisedDateKey } : {}),
+        ...(nextDueDateKey ? { nextDueDateKey } : {}),
+        ...(revisionIntervalDays !== undefined ? { revisionIntervalDays } : {}),
+        ...(lastConfidence ? { lastConfidence } : {}),
         updatedAt: typeof val.updatedAt === 'number' ? val.updatedAt : Date.now(),
       };
     }
@@ -405,15 +483,108 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
   if (parsed.studySettings && typeof parsed.studySettings === 'object') {
     const start = Math.floor(Number(parsed.studySettings.pyqYearStart) || DEFAULT_STUDY_SETTINGS.pyqYearStart);
     const end = Math.floor(Number(parsed.studySettings.pyqYearEnd) || DEFAULT_STUDY_SETTINGS.pyqYearEnd);
+    const revisionModel =
+      typeof parsed.studySettings.revisionModel === 'string' &&
+      parsed.studySettings.revisionModel.trim()
+        ? parsed.studySettings.revisionModel.trim()
+        : undefined;
+    const rawThresh = Number(parsed.studySettings.revisionCoverageThreshold);
+    const revisionCoverageThreshold =
+      parsed.studySettings.revisionCoverageThreshold !== undefined && Number.isFinite(rawThresh)
+        ? Math.max(5, Math.min(100, Math.round(rawThresh)))
+        : undefined;
+
     studySettings = {
       showArchivedNcert: Boolean(parsed.studySettings.showArchivedNcert),
       pyqYearStart: Math.max(1988, Math.min(2035, Math.min(start, end))),
       pyqYearEnd: Math.max(1988, Math.min(2035, Math.max(start, end))),
+      ...(revisionModel ? { revisionModel } : {}),
+      ...(revisionCoverageThreshold !== undefined ? { revisionCoverageThreshold } : {}),
     };
   }
 
-  const version: 1 | 2 | 3 =
-    parsed.version === 3 || (mistakes && mistakes.length > 0)
+  let revisionPlans: Record<string, DailyRevisionPlan> | undefined;
+  if (parsed.revisionPlans && typeof parsed.revisionPlans === 'object') {
+    const sanitizedPlans: Record<string, DailyRevisionPlan> = {};
+    for (const [key, rawPlan] of Object.entries(parsed.revisionPlans)) {
+      if (!rawPlan || typeof rawPlan !== 'object') continue;
+      const dateKey =
+        typeof rawPlan.dateKey === 'string' && DATE_KEY_RE.test(rawPlan.dateKey)
+          ? rawPlan.dateKey
+          : DATE_KEY_RE.test(key)
+          ? key
+          : null;
+      if (!dateKey) continue;
+
+      const rawItems = Array.isArray(rawPlan.items) ? rawPlan.items : [];
+      const items: RevisionChecklistItem[] = [];
+      for (const rawItem of rawItems) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        if (typeof rawItem.id !== 'string' || typeof rawItem.title !== 'string') continue;
+        const chap = getChapterById(rawItem.chapterId);
+        const subjectId =
+          chap?.subjectId ?? (isValidSubjectId(rawItem.subjectId) ? rawItem.subjectId : 'physics');
+        const chapterId = chap?.id ?? (typeof rawItem.chapterId === 'string' ? rawItem.chapterId : '');
+        if (!chapterId) continue;
+
+        const minsRaw = Number(rawItem.estimatedMinutes);
+        const estimatedMinutes = Number.isFinite(minsRaw)
+          ? Math.max(5, Math.min(60, Math.round(minsRaw)))
+          : 15;
+        const priority: RevisionChecklistItem['priority'] =
+          rawItem.priority === 'high' || rawItem.priority === 'low' ? rawItem.priority : 'medium';
+        const snoozedUntilDateKey =
+          typeof rawItem.snoozedUntilDateKey === 'string' && DATE_KEY_RE.test(rawItem.snoozedUntilDateKey)
+            ? rawItem.snoozedUntilDateKey
+            : null;
+
+        items.push({
+          id: rawItem.id,
+          subjectId,
+          chapterId,
+          title: rawItem.title.trim(),
+          directive: typeof rawItem.directive === 'string' ? rawItem.directive.trim() : '',
+          mode: isValidRevisionActionMode(rawItem.mode) ? rawItem.mode : 'active_recall',
+          estimatedMinutes,
+          reasonTag: typeof rawItem.reasonTag === 'string' ? rawItem.reasonTag.trim() : '',
+          priority,
+          completed: Boolean(rawItem.completed),
+          completedAt: typeof rawItem.completedAt === 'number' ? rawItem.completedAt : null,
+          ...(isValidRevisionConfidence(rawItem.confidence) ? { confidence: rawItem.confidence } : {}),
+          snoozedUntilDateKey,
+          linkedTaskId: typeof rawItem.linkedTaskId === 'string' ? rawItem.linkedTaskId : null,
+        });
+      }
+
+      sanitizedPlans[dateKey] = {
+        dateKey,
+        budget: isValidRevisionBudgetPreset(rawPlan.budget) ? rawPlan.budget : 'standard',
+        modelUsed:
+          typeof rawPlan.modelUsed === 'string' && rawPlan.modelUsed.trim()
+            ? rawPlan.modelUsed.trim()
+            : DEFAULT_REVISION_GEMINI_MODEL,
+        generatedAt: typeof rawPlan.generatedAt === 'number' ? rawPlan.generatedAt : Date.now(),
+        ...(typeof rawPlan.coachNote === 'string' && rawPlan.coachNote.trim()
+          ? { coachNote: rawPlan.coachNote.trim() }
+          : {}),
+        items,
+        updatedAt: typeof rawPlan.updatedAt === 'number' ? rawPlan.updatedAt : Date.now(),
+      };
+    }
+    if (Object.keys(sanitizedPlans).length > 0) {
+      revisionPlans = sanitizedPlans;
+    }
+  }
+
+  const hasV4Revision = Boolean(
+    (revisionPlans && Object.keys(revisionPlans).length > 0) ||
+      Object.values(chapterProgress ?? {}).some(hasChapterRevisionMetadata)
+  );
+
+  const version: 1 | 2 | 3 | 4 =
+    parsed.version === 4 || hasV4Revision
+      ? 4
+      : parsed.version === 3 || (mistakes && mistakes.length > 0)
       ? 3
       : parsed.version === 2 || chapterProgress || doubts
       ? 2
@@ -430,6 +601,7 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
     ...(doubts ? { doubts } : {}),
     ...(mistakes ? { mistakes } : {}),
     ...(studySettings ? { studySettings } : {}),
+    ...(revisionPlans ? { revisionPlans } : {}),
   };
 }
 

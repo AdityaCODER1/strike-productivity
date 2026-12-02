@@ -24,6 +24,8 @@ export interface CategoryConfig {
 }
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const DEFAULT_REVISION_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+export const DEFAULT_REVISION_COVERAGE_THRESHOLD = 35;
 
 export const GEMINI_MODEL_PRESETS = [
   { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Default)' },
@@ -42,16 +44,106 @@ export const DEFAULT_CATEGORIES: CategoryConfig[] = [
   { id: 'cat-social', name: 'Social', colorToken: 'cyan' },
 ];
 
+export type RevisionConfidence = 'shaky' | 'okay' | 'solid';
+export type RevisionBudgetPreset = 'light' | 'standard' | 'deep';
+export type RevisionActionMode =
+  | 'formula_recall'
+  | 'ncert_trap'
+  | 'mistake_patch'
+  | 'active_recall'
+  | 'pyq_sprint'
+  | 'doubt_clear';
+
+export const REVISION_ACTION_MODES: RevisionActionMode[] = [
+  'formula_recall',
+  'ncert_trap',
+  'mistake_patch',
+  'active_recall',
+  'pyq_sprint',
+  'doubt_clear',
+];
+
+export const REVISION_ACTION_MODE_META: Record<
+  RevisionActionMode,
+  { label: string; colorToken: CategoryColorToken }
+> = {
+  formula_recall: { label: 'Formula Recall', colorToken: 'blue' },
+  ncert_trap: { label: 'NCERT Trap', colorToken: 'teal' },
+  mistake_patch: { label: 'Mistake Patch', colorToken: 'coral' },
+  active_recall: { label: 'Active Recall', colorToken: 'green' },
+  pyq_sprint: { label: 'PYQ Sprint', colorToken: 'amber' },
+  doubt_clear: { label: 'Doubt Clear', colorToken: 'cyan' },
+};
+
+export const REVISION_BUDGET_META: Record<
+  RevisionBudgetPreset,
+  { label: string; shortLabel: string; targetMinutes: number }
+> = {
+  light: { label: 'Light · 30m', shortLabel: '30m', targetMinutes: 30 },
+  standard: { label: 'Standard · 60m', shortLabel: '60m', targetMinutes: 60 },
+  deep: { label: 'Deep · 90m', shortLabel: '90m', targetMinutes: 90 },
+};
+
+export function isValidRevisionConfidence(value: unknown): value is RevisionConfidence {
+  return value === 'shaky' || value === 'okay' || value === 'solid';
+}
+
+export function isValidRevisionBudgetPreset(value: unknown): value is RevisionBudgetPreset {
+  return value === 'light' || value === 'standard' || value === 'deep';
+}
+
+export function isValidRevisionActionMode(value: unknown): value is RevisionActionMode {
+  return (
+    value === 'formula_recall' ||
+    value === 'ncert_trap' ||
+    value === 'mistake_patch' ||
+    value === 'active_recall' ||
+    value === 'pyq_sprint' ||
+    value === 'doubt_clear'
+  );
+}
+
+export interface RevisionChecklistItem {
+  id: string;
+  subjectId: StudySubjectId;
+  chapterId: string;
+  title: string;
+  directive: string;
+  mode: RevisionActionMode;
+  estimatedMinutes: number;
+  reasonTag: string;
+  priority: 'high' | 'medium' | 'low';
+  completed: boolean;
+  completedAt?: number | null;
+  confidence?: RevisionConfidence;
+  snoozedUntilDateKey?: string | null;
+  linkedTaskId?: string | null;
+}
+
+export interface DailyRevisionPlan {
+  dateKey: string;
+  budget: RevisionBudgetPreset;
+  modelUsed: string;
+  generatedAt: number;
+  coachNote?: string;
+  items: RevisionChecklistItem[];
+  updatedAt: number;
+}
+
 export interface StudySettings {
   showArchivedNcert: boolean;
   pyqYearStart: number;
   pyqYearEnd: number;
+  revisionModel?: string;
+  revisionCoverageThreshold?: number;
 }
 
 export const DEFAULT_STUDY_SETTINGS: StudySettings = {
   showArchivedNcert: false,
   pyqYearStart: 2013,
   pyqYearEnd: 2026,
+  revisionModel: DEFAULT_REVISION_GEMINI_MODEL,
+  revisionCoverageThreshold: DEFAULT_REVISION_COVERAGE_THRESHOLD,
 };
 
 export interface UserPreferences {
@@ -110,6 +202,12 @@ export interface ChapterStudyState {
   doubtsSummaryAi?: string;
   doubtsSummaryUpdatedAt?: number;
   doubtsSummaryCount?: number;
+  revisionEnrolled?: boolean;
+  revisionCount?: number;
+  lastRevisedDateKey?: string;
+  nextDueDateKey?: string;
+  revisionIntervalDays?: number;
+  lastConfidence?: RevisionConfidence;
   updatedAt: number;
 }
 
@@ -217,7 +315,7 @@ export interface FirebaseWebConfig {
 }
 
 export interface StrikeExportPayload {
-  version: 1 | 2 | 3;
+  version: 1 | 2 | 3 | 4;
   exportedAt: string;
   app: 'Strike';
   tasks: TaskItem[];
@@ -227,6 +325,7 @@ export interface StrikeExportPayload {
   doubts?: DoubtItem[];
   mistakes?: MistakeItem[];
   studySettings?: StudySettings;
+  revisionPlans?: Record<string, DailyRevisionPlan>;
 }
 
 export type ActiveTab = 'plan' | 'today' | 'study' | 'history' | 'settings';

@@ -1462,11 +1462,18 @@ button {
   word-break: break-word;
 }
 
-/* Compact 4-item segmented control for Study sub-tabs */
+/* Compact 5-item segmented control for Study sub-tabs */
+.ios-segmented--compact {
+  width: 100%;
+}
+
 .ios-segmented--compact .ios-segmented-btn {
-  padding: 7px 6px;
-  font-size: 12.5px;
+  padding: 7px 4px;
+  font-size: 12px;
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Mistake Log & Per-Chapter Summary Views */
@@ -1638,6 +1645,319 @@ button {
   font-size: 12.5px;
   color: var(--text-secondary);
   line-height: 1.35;
+}
+
+/* Revision Planner (Study -> Revise) */
+.revision-control-card {
+  gap: 11px;
+}
+
+.revision-model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated-2);
+  border: 1px solid var(--border-hairline);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.revision-progress-text {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.revision-coach-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 11px 14px;
+  border-radius: 16px;
+  background: var(--accent-blue-soft);
+  border: 1px solid rgba(10, 132, 255, 0.22);
+  font-size: 13px;
+  line-height: 1.45;
+  color: #a8d5ff;
+}
+
+.revision-item-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 13px 14px;
+}
+
+.revision-item-row--snoozed {
+  opacity: 0.56;
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.revision-item-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  width: 100%;
+}
+
+.revision-item-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.revision-item-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.32;
+  word-break: break-word;
+  text-align: left;
+}
+
+.revision-directive {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.revision-time-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated-2);
+  border: 1px solid var(--border-hairline);
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.revision-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.revision-reason-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated-2);
+  border: 1px solid var(--border-hairline);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.revision-snoozed-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-slate-soft);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.revision-actions-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.revision-confidence-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 14px;
+  background: var(--bg-elevated-2);
+  border: 1px solid var(--border-hairline);
+}
+
+.revision-confidence-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.revision-confidence-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 6px;
+  border-radius: 11px;
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: transform 0.14s var(--ease-spring), filter 0.15s ease;
+}
+
+.revision-confidence-pill:active {
+  transform: scale(0.95);
+}
+
+.revision-confidence-pill--shaky {
+  background: var(--accent-coral-soft);
+  color: #ff7a72;
+  border: 1px solid rgba(255, 69, 58, 0.28);
+}
+
+.revision-confidence-pill--okay {
+  background: var(--accent-amber-soft);
+  color: #ffbd59;
+  border: 1px solid rgba(255, 159, 10, 0.28);
+}
+
+.revision-confidence-pill--solid {
+  background: var(--accent-green-soft);
+  color: #5ee67f;
+  border: 1px solid rgba(48, 209, 88, 0.28);
+}
+
+.revision-done-conf {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.revision-done-conf--shaky {
+  background: var(--accent-coral-soft);
+  color: #ff7a72;
+}
+
+.revision-done-conf--okay {
+  background: var(--accent-amber-soft);
+  color: #ffbd59;
+}
+
+.revision-done-conf--solid {
+  background: var(--accent-green-soft);
+  color: #5ee67f;
+}
+
+.revision-log-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.revision-log-toggle input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent-blue);
+}
+
+.revision-schedule-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.revision-schedule-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  text-align: left;
+}
+
+.revision-cycle-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated-2);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.revision-due-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.revision-due-label--overdue {
+  color: var(--accent-coral);
+}
+
+.revision-due-label--today {
+  color: var(--accent-amber);
+}
+
+.revision-volatility-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-amber-soft);
+  color: #ffb84d;
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.retention-row {
+  width: 100%;
+  text-align: left;
+  align-items: center;
+}
+
+.retention-health-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.retention-health-dot--fresh {
+  background: var(--accent-green);
+}
+
+.retention-health-dot--due_soon {
+  background: var(--accent-amber);
+}
+
+.retention-health-dot--overdue {
+  background: var(--accent-coral);
 }
 
 /* Desktop framing refinement */

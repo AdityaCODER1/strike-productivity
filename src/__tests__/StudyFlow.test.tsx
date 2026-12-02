@@ -477,4 +477,154 @@ describe('Study Hub, NCERT Chapters, PYQs & Doubts end-to-end flows', () => {
     expect(within(summaryDialog).getByRole('heading', { name: 'Solutions' })).toBeInTheDocument();
     expect(within(summaryDialog).getByText('Forgot Van’t Hoff factor')).toBeInTheDocument();
   });
+
+  it('runs the Revision Planner flow: studies chapter, generates gemini-3.5-flash-lite checklist, handles snooze/undo, completes with confidence without firing extra coverage AI calls, updates Schedule & Retention, and sends to Plan', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    coachNote: 'Focus on Ray Optics sign conventions and prism formulas today.',
+                    items: [
+                      {
+                        subjectId: 'physics',
+                        chapterId: 'phy-12-ray-optics',
+                        title: 'Mirror & Lens Sign Drill',
+                        directive: 'Write mirror and lens maker equations from memory and verify R2 signs.',
+                        mode: 'formula_recall',
+                        estimatedMinutes: 15,
+                        reasonTag: 'High Volatility',
+                        priority: 'high',
+                      },
+                      {
+                        subjectId: 'physics',
+                        chapterId: 'phy-12-ray-optics',
+                        title: 'Prism Minimum Deviation Recall',
+                        directive: 'Derive μ = sin((A + δm)/2) / sin(A/2) without looking at notes.',
+                        mode: 'active_recall',
+                        estimatedMinutes: 10,
+                        reasonTag: 'First Revision',
+                        priority: 'medium',
+                      },
+                    ],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    } as unknown as Response);
+
+    render(<App />);
+
+    // 1. Configure Gemini API key & confirm Revision Planner Model defaults to gemini-3.5-flash-lite
+    clickTab('Settings');
+    const revModelSelect = screen.getByLabelText('Revision Planner Model') as HTMLSelectElement;
+    expect(revModelSelect.value).toBe('gemini-3.5-flash-lite');
+    expect((screen.getByLabelText('Model') as HTMLSelectElement).value).toBe('gemini-4-hydrogen');
+
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'AIzaRevKey' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Gemini Settings/i }));
+
+    // 2. Study a chapter (set manual coverage to 50% on Ray Optics so it auto-enrolls)
+    clickTab('Study');
+    fireEvent.click(screen.getByText('Ray Optics and Optical Instruments'));
+    const detailSheet = screen.getByRole('dialog');
+    fireEvent.click(within(detailSheet).getByRole('button', { name: /Manual override percentage/i }));
+    fireEvent.change(within(detailSheet).getByLabelText(/Manual chapter coverage percentage/i), {
+      target: { value: '50' },
+    });
+    fireEvent.click(within(detailSheet).getByRole('button', { name: /Close chapter details/i }));
+
+    // 3. Open Study -> Revise and generate checklist with mocked gemini-3.5-flash-lite
+    fireEvent.click(screen.getByRole('tab', { name: /^Revise$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Generate Checklist/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Mirror & Lens Sign Drill')).toBeInTheDocument();
+      expect(screen.getByText('Prism Minimum Deviation Recall')).toBeInTheDocument();
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0][0]).toContain('/models/gemini-3.5-flash-lite:generateContent');
+    expect(screen.getByText(/0\/2 done · ~25m left/i)).toBeInTheDocument();
+
+    // 4. Snooze second item -> excluded from X/Y counter & renders dimmed with Undo chip
+    fireEvent.click(screen.getByRole('button', { name: /Snooze "Prism Minimum Deviation Recall" to tomorrow/i }));
+    expect(screen.getByText(/0\/1 done · ~15m left · 1 snoozed/i)).toBeInTheDocument();
+    const physicsSection = screen.getByRole('region', { name: /Physics revision/i });
+    const snoozedPill = within(physicsSection).getByText('Snoozed to tomorrow');
+    expect(snoozedPill).toBeInTheDocument();
+    expect(snoozedPill.closest('.revision-item-row')).toHaveClass('revision-item-row--snoozed');
+
+    // Undo snooze -> restored to counter
+    fireEvent.click(screen.getByRole('button', { name: /Undo snooze for "Prism Minimum Deviation Recall"/i }));
+    expect(screen.getByText(/0\/2 done · ~25m left/i)).toBeInTheDocument();
+
+    // 5. Send second item to Plan
+    fireEvent.click(screen.getByRole('button', { name: /Send "Prism Minimum Deviation Recall" to Plan/i }));
+
+    // 6. Complete first item with confidence 'Okay' (Also log to Today checked by default)
+    fireEvent.click(screen.getByRole('button', { name: /Complete revision "Mirror & Lens Sign Drill"/i }));
+    const confidenceGroup = screen.getByRole('group', { name: /Rate recall confidence/i });
+    fireEvent.click(within(confidenceGroup).getByRole('button', { name: /^Okay ·/i }));
+
+    expect(screen.getByText(/1\/2 done · ~10m left/i)).toBeInTheDocument();
+    // Ensure completing with Also log to Today did NOT fire an extra background refreshChapterCoverageWithAi fetch call
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // 7. Verify Schedule and Retention reflect updated R1 cycle
+    fireEvent.click(screen.getByRole('tab', { name: /^Schedule/i }));
+    expect(screen.getByText('Next 7 Days')).toBeInTheDocument();
+    expect(screen.getByText('Ray Optics and Optical Instruments')).toBeInTheDocument();
+    expect(screen.getByText('R1')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /^Retention$/i }));
+    expect(screen.getByText('Ray Optics and Optical Instruments')).toBeInTheDocument();
+    expect(screen.getByText(/Revised today/i)).toBeInTheDocument();
+
+    // 8. Verify item sent to Plan appears in Plan view & revision log appears in Today view
+    clickTab('Plan');
+    expect(screen.getByText('Prism Minimum Deviation Recall')).toBeInTheDocument();
+
+    clickTab('Today');
+    expect(
+      screen.getByText(/Revised Ray Optics and Optical Instruments: Mirror & Lens Sign Drill \(R1\)/i)
+    ).toBeInTheDocument();
+  });
+
+  it('supports offline deterministic revision fallback and ChapterDetailSheet revision enroll/pause & manual checkoff', async () => {
+    render(<App />);
+
+    // Open Study -> Chapters -> open Plant Kingdom in Biology -> Enroll manually & Mark Revised
+    clickTab('Study');
+    fireEvent.click(screen.getByRole('tab', { name: /Biology/i }));
+    fireEvent.click(screen.getByText('Plant Kingdom'));
+
+    const sheet = screen.getByRole('dialog');
+    fireEvent.click(within(sheet).getByRole('button', { name: /Enroll Revision/i }));
+    expect(within(sheet).getByRole('button', { name: /Pause Revision/i })).toBeInTheDocument();
+
+    fireEvent.click(within(sheet).getByRole('button', { name: /Mark Revised/i }));
+    const recallGroup = within(sheet).getByRole('group', { name: /Rate chapter recall/i });
+    fireEvent.click(within(recallGroup).getByRole('button', { name: /^Shaky · 2d$/i }));
+    expect(within(sheet).getByText('R1')).toBeInTheDocument();
+    fireEvent.click(within(sheet).getByRole('button', { name: /Close chapter details/i }));
+
+    // Open Study -> Revise without Gemini API key -> generates offline deterministic plan
+    fireEvent.click(screen.getByRole('tab', { name: /^Revise$/i }));
+    expect(screen.getByText('Offline')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Generate Checklist/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/NCERT facts & examples — Plant Kingdom/i)).toBeInTheDocument();
+      expect(screen.getByText(/0\/1 done/i)).toBeInTheDocument();
+    });
+  });
 });

@@ -50,8 +50,9 @@ import {
   MistakeComposerSheet,
 } from '../components/MistakeComposerSheet';
 import { MistakeDetailSheet } from '../components/MistakeDetailSheet';
+import { RevisionPanel } from '../components/RevisionPanel';
 
-type StudySubTab = 'chapters' | 'pyqs' | 'doubts' | 'mistakes';
+type StudySubTab = 'chapters' | 'revise' | 'pyqs' | 'doubts' | 'mistakes';
 type ItemsViewMode = 'list' | 'chapters';
 
 export const StudyView: React.FC = () => {
@@ -593,7 +594,7 @@ export const StudyView: React.FC = () => {
         </button>
       </header>
 
-      {/* Primary Sub-Navigation: Chapters | PYQs | Doubts | Mistakes */}
+      {/* Primary Sub-Navigation: Chapters | Revise | PYQs | Doubts | Mistakes */}
       <div
         className="ios-segmented ios-segmented--compact"
         role="tablist"
@@ -608,6 +609,16 @@ export const StudyView: React.FC = () => {
           onClick={() => setSubTab('chapters')}
         >
           Chapters
+        </button>
+        <button
+          id="study-subtab-revise"
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'revise'}
+          className={`ios-segmented-btn ${subTab === 'revise' ? 'ios-segmented-btn--active' : ''}`}
+          onClick={() => setSubTab('revise')}
+        >
+          Revise
         </button>
         <button
           id="study-subtab-pyqs"
@@ -640,6 +651,15 @@ export const StudyView: React.FC = () => {
           Mistakes{activeMistakeTotal > 0 ? ` (${activeMistakeTotal})` : ''}
         </button>
       </div>
+
+      {/* ========================== REVISE SUB-VIEW ========================== */}
+      {subTab === 'revise' && (
+        <RevisionPanel
+          onOpenChapterDetail={(chapterId) => setActiveChapterId(chapterId)}
+          onOpenChapterSummary={(chapter, scope) => handleOpenChapterSummary(chapter, scope)}
+          onGoToChapters={() => setSubTab('chapters')}
+        />
+      )}
 
       {/* ========================== CHAPTERS SUB-VIEW ========================== */}
       {subTab === 'chapters' && (

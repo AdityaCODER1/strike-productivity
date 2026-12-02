@@ -26,6 +26,7 @@ import {
 } from 'firebase/firestore';
 import {
   ChapterStudyState,
+  DailyRevisionPlan,
   DoubtItem,
   FirebaseWebConfig,
   LogEntry,
@@ -319,8 +320,46 @@ export function subscribeUserMistakes(
   );
 }
 
+export function subscribeUserRevisionPlans(
+  db: Firestore,
+  uid: string,
+  onData: (plans: Record<string, DailyRevisionPlan>) => void,
+  onError: (err: Error) => void
+): () => void {
+  return onSnapshot(
+    collection(db, 'users', uid, 'revisionPlans'),
+    (snap) => {
+      const map: Record<string, DailyRevisionPlan> = {};
+      for (const d of snap.docs) {
+        const item = d.data() as DailyRevisionPlan;
+        if (item && typeof item.dateKey === 'string') {
+          map[item.dateKey] = item;
+        }
+      }
+      onData(map);
+    },
+    (err) => onError(err)
+  );
+}
+
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
   return Object.fromEntries(Object.entries(obj).filter(([, value]) => value !== undefined));
+}
+
+function sanitizeRevisionPlanForFirestore(plan: DailyRevisionPlan): Record<string, unknown> {
+  return stripUndefined({
+    ...plan,
+    items: plan.items.map((item) => stripUndefined({ ...item })),
+  });
+}
+
+function sanitizePreferencesForFirestore(prefs: UserPreferences): Record<string, unknown> {
+  return stripUndefined({
+    ...prefs,
+    ...(prefs.studySettings
+      ? { studySettings: stripUndefined({ ...prefs.studySettings }) }
+      : {}),
+  });
 }
 
 export async function upsertTaskRemote(db: Firestore, uid: string, task: TaskItem): Promise<void> {
@@ -382,12 +421,34 @@ export async function deleteMistakeRemote(
   await deleteDoc(doc(db, 'users', uid, 'mistakes', mistakeId));
 }
 
+export async function upsertRevisionPlanRemote(
+  db: Firestore,
+  uid: string,
+  plan: DailyRevisionPlan
+): Promise<void> {
+  await setDoc(
+    doc(db, 'users', uid, 'revisionPlans', plan.dateKey),
+    sanitizeRevisionPlanForFirestore(plan)
+  );
+}
+
+export async function deleteRevisionPlanRemote(
+  db: Firestore,
+  uid: string,
+  dateKey: string
+): Promise<void> {
+  await deleteDoc(doc(db, 'users', uid, 'revisionPlans', dateKey));
+}
+
 export async function savePreferencesRemote(
   db: Firestore,
   uid: string,
   prefs: UserPreferences
 ): Promise<void> {
-  await setDoc(doc(db, 'users', uid, 'settings', 'preferences'), stripUndefined({ ...prefs }));
+  await setDoc(
+    doc(db, 'users', uid, 'settings', 'preferences'),
+    sanitizePreferencesForFirestore(prefs)
+  );
 }
 
 export async function syncBatchToRemote(
@@ -403,6 +464,7 @@ export async function syncBatchToRemote(
     deleteDoubtIds?: string[];
     upsertMistakes?: MistakeItem[];
     deleteMistakeIds?: string[];
+    upsertRevisionPlans?: DailyRevisionPlan[];
     preferences?: UserPreferences;
   }
 ): Promise<void> {
@@ -438,10 +500,16 @@ export async function syncBatchToRemote(
   for (const mistakeId of payload.deleteMistakeIds ?? []) {
     batch.delete(doc(db, 'users', uid, 'mistakes', mistakeId));
   }
+  for (const plan of payload.upsertRevisionPlans ?? []) {
+    batch.set(
+      doc(db, 'users', uid, 'revisionPlans', plan.dateKey),
+      sanitizeRevisionPlanForFirestore(plan)
+    );
+  }
   if (payload.preferences) {
     batch.set(
       doc(db, 'users', uid, 'settings', 'preferences'),
-      stripUndefined({ ...payload.preferences })
+      sanitizePreferencesForFirestore(payload.preferences)
     );
   }
 

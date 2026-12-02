@@ -1,17 +1,25 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getChapterById } from '../../data/ncertCatalog';
-import { DEFAULT_CATEGORIES, DEFAULT_GEMINI_MODEL, GEMINI_MODEL_PRESETS } from '../../types/models';
+import {
+  DEFAULT_CATEGORIES,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_REVISION_GEMINI_MODEL,
+  GEMINI_MODEL_PRESETS,
+} from '../../types/models';
 import {
   analyzeBrainDumpWithGemini,
   buildBrainDumpPrompt,
   buildBrainDumpResponseSchema,
+  buildRevisionPlanResponseSchema,
   evaluateChapterCoverageWithGemini,
   explainDoubtWithGemini,
   extractDoubtFromImageWithGemini,
   extractMistakesFromTextWithGemini,
+  generateDailyRevisionPlanWithGemini,
   parseGeminiBrainDumpPayload,
   summarizeChapterItemsWithGemini,
 } from '../gemini';
+import type { RevisionPromptCandidate } from '../../state/revisionLogic';
 
 describe('gemini service', () => {
   it('defaults to gemini-4-hydrogen and exposes expected model presets', () => {
@@ -437,5 +445,139 @@ describe('gemini service', () => {
     expect(mistakeSummary).toContain('Cartesian sign conventions');
     expect(doubtSummary).toContain('prism minimum deviation');
     expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('generates daily revision checklist defaulting to gemini-3.5-flash-lite, constrains chapterId enum, and drops hallucinated IDs', async () => {
+    expect(DEFAULT_REVISION_GEMINI_MODEL).toBe('gemini-3.5-flash-lite');
+
+    const candidates: RevisionPromptCandidate[] = [
+      {
+        chapterId: 'phy-12-ray-optics',
+        subjectId: 'physics',
+        classLevel: 12,
+        chapterTitle: 'Ray Optics and Optical Instruments',
+        coveragePercent: 70,
+        revisionCount: 1,
+        daysOverdue: 3,
+        daysUntilDue: -3,
+        daysSinceLastActivity: 6,
+        urgencyScore: 110,
+        volatilityLevel: 'high',
+        volatilityScore: 65,
+        volatilityReasons: ['High-volatility NCERT', '1× Formula Mistake'],
+        completedPyqCount: 2,
+        hasPyqTracker: true,
+        activeMistakes: [
+          {
+            title: 'Mirror sign slip',
+            mistakeType: 'formula',
+            repeatCount: 2,
+            correctionNote: 'Mirror m = -v/u',
+          },
+        ],
+        openDoubts: [],
+      },
+      {
+        chapterId: 'bio-11-plant-kingdom',
+        subjectId: 'biology',
+        classLevel: 11,
+        chapterTitle: 'Plant Kingdom',
+        coveragePercent: 55,
+        revisionCount: 0,
+        daysOverdue: 1,
+        daysUntilDue: -1,
+        daysSinceLastActivity: 2,
+        urgencyScore: 95,
+        volatilityLevel: 'high',
+        volatilityScore: 35,
+        volatilityReasons: ['High-volatility NCERT'],
+        completedPyqCount: 0,
+        hasPyqTracker: false,
+        activeMistakes: [],
+        openDoubts: [],
+      },
+    ];
+
+    const schema = buildRevisionPlanResponseSchema(candidates);
+    expect(schema.properties.items.items.properties.chapterId.enum).toEqual([
+      'phy-12-ray-optics',
+      'bio-11-plant-kingdom',
+    ]);
+
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    coachNote: 'Patch Ray Optics sign rules and drill Plant Kingdom algae tables.',
+                    items: [
+                      {
+                        subjectId: 'physics',
+                        chapterId: 'phy-12-ray-optics',
+                        title: 'Drill mirror & lens sign conventions',
+                        directive: 'Write m = -v/u vs +v/u from memory and solve 5 prism problems.',
+                        mode: 'formula_recall',
+                        estimatedMinutes: 90,
+                        reasonTag: 'Overdue 3d',
+                        priority: 'high',
+                      },
+                      {
+                        subjectId: 'chemistry',
+                        chapterId: 'chem-12-amines', // Hallucinated unstudied chapter -> must be dropped
+                        title: 'Should be filtered out',
+                        directive: 'Not eligible',
+                        mode: 'active_recall',
+                        estimatedMinutes: 15,
+                        reasonTag: 'Invalid',
+                        priority: 'low',
+                      },
+                      {
+                        subjectId: 'biology',
+                        chapterId: 'bio-11-plant-kingdom',
+                        title: 'Algae pigments & life cycles',
+                        directive: 'Recall Chlorophyceae, Phaeophyceae, and Rhodophyceae stored food.',
+                        mode: 'invalid_mode',
+                        estimatedMinutes: 2,
+                        reasonTag: 'High Volatility',
+                        priority: 'high',
+                      },
+                    ],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    });
+
+    const plan = await generateDailyRevisionPlanWithGemini({
+      apiKey: 'test-key',
+      dateKey: '2026-12-01',
+      budget: 'standard',
+      candidates,
+      fetchImpl: mockFetch as unknown as typeof fetch,
+    });
+
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toContain('/models/gemini-3.5-flash-lite:generateContent');
+    const body = JSON.parse(init.body as string);
+    expect(
+      body.generationConfig.responseSchema.properties.items.items.properties.chapterId.enum
+    ).toEqual(['phy-12-ray-optics', 'bio-11-plant-kingdom']);
+
+    expect(plan.modelUsed).toBe('gemini-3.5-flash-lite');
+    expect(plan.coachNote).toContain('Ray Optics');
+    expect(plan.items).toHaveLength(2);
+    expect(plan.items[0].chapterId).toBe('phy-12-ray-optics');
+    expect(plan.items[0].estimatedMinutes).toBe(45); // clamped max
+    expect(plan.items[0].id).toMatch(/^rev_/);
+    expect(plan.items[1].chapterId).toBe('bio-11-plant-kingdom');
+    expect(plan.items[1].mode).toBe('active_recall'); // sanitized invalid mode
+    expect(plan.items[1].estimatedMinutes).toBe(5); // clamped min
   });
 });

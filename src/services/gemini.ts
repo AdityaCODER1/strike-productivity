@@ -13,15 +13,24 @@ import {
 import {
   CategoryConfig,
   DEFAULT_GEMINI_MODEL,
+  DEFAULT_REVISION_GEMINI_MODEL,
+  DailyRevisionPlan,
   DoubtItem,
   MISTAKE_TYPES,
   MISTAKE_TYPE_META,
   MistakeItem,
   MistakeType,
+  REVISION_ACTION_MODES,
+  REVISION_BUDGET_META,
+  RevisionBudgetPreset,
+  RevisionChecklistItem,
   TaskBucket,
   TaskItem,
   isValidMistakeType,
+  isValidRevisionActionMode,
 } from '../types/models';
+import type { RevisionPromptCandidate } from '../state/revisionLogic';
+import { createId } from '../utils/date';
 import { splitDataUrl } from '../utils/imageCompression';
 
 export interface ParsedCompletedActivity {
@@ -1172,6 +1181,290 @@ export async function summarizeChapterItemsWithGemini(options: {
   });
 
   return summary.trim();
+}
+
+export interface DailyRevisionPlanRequestOptions {
+  apiKey: string;
+  model?: string;
+  dateKey: string;
+  budget: RevisionBudgetPreset;
+  candidates: RevisionPromptCandidate[];
+  subjectOnly?: StudySubjectId;
+  fetchImpl?: typeof fetch;
+}
+
+export function buildRevisionPlanResponseSchema(
+  candidates: RevisionPromptCandidate[],
+  subjectOnly?: StudySubjectId
+) {
+  const allowedChapterIds = Array.from(new Set(candidates.map((c) => c.chapterId)));
+  const allowedSubjects: StudySubjectId[] = subjectOnly
+    ? [subjectOnly]
+    : Array.from(new Set(candidates.map((c) => c.subjectId)));
+
+  return {
+    type: 'OBJECT',
+    properties: {
+      coachNote: {
+        type: 'STRING',
+        description:
+          'Concise 1-sentence daily revision focus note (max 160 chars) highlighting the top priority today.',
+      },
+      items: {
+        type: 'ARRAY',
+        description:
+          'Concrete, actionable daily revision checklist items strictly chosen from the eligible studied chapters.',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            subjectId: {
+              type: 'STRING',
+              enum: allowedSubjects.length > 0 ? allowedSubjects : SUBJECT_ENUM,
+              description: 'PCB subject matching the selected chapterId.',
+            },
+            chapterId: {
+              type: 'STRING',
+              enum: allowedChapterIds,
+              description:
+                'Exact chapterId from ELIGIBLE_CHAPTERS. NEVER schedule any chapter outside this list.',
+            },
+            title: {
+              type: 'STRING',
+              description: 'Short, punchy checklist headline (max 75 chars).',
+            },
+            directive: {
+              type: 'STRING',
+              description:
+                'Specific, actionable plain-text revision instruction citing logged mistakes, correction rules, open doubts, or volatile NCERT facts/formulas using clean Unicode symbols (no raw LaTeX delimiters).',
+            },
+            mode: {
+              type: 'STRING',
+              enum: REVISION_ACTION_MODES,
+              description:
+                'Primary revision mode: formula_recall, ncert_trap, mistake_patch, active_recall, pyq_sprint, or doubt_clear.',
+            },
+            estimatedMinutes: {
+              type: 'INTEGER',
+              description: 'Focused duration in minutes (5 to 45).',
+            },
+            reasonTag: {
+              type: 'STRING',
+              description:
+                'Short 2-4 word reason chip (e.g. "Overdue 3d", "2× Formula Mistake", "High Volatility", "Open Doubt").',
+            },
+            priority: {
+              type: 'STRING',
+              enum: ['high', 'medium', 'low'],
+              description: 'Relative urgency for today.',
+            },
+          },
+          required: [
+            'subjectId',
+            'chapterId',
+            'title',
+            'directive',
+            'mode',
+            'estimatedMinutes',
+            'reasonTag',
+            'priority',
+          ],
+        },
+      },
+    },
+    required: ['coachNote', 'items'],
+  };
+}
+
+export function parseGeminiRevisionPlanPayload(
+  jsonText: string,
+  options: {
+    dateKey: string;
+    budget: RevisionBudgetPreset;
+    modelUsed: string;
+    candidates: RevisionPromptCandidate[];
+    subjectOnly?: StudySubjectId;
+    now?: number;
+  }
+): DailyRevisionPlan {
+  const now = options.now ?? Date.now();
+  const candidateMap = new Map<string, RevisionPromptCandidate>(
+    options.candidates.map((c) => [c.chapterId, c])
+  );
+
+  const parsed = JSON.parse(cleanModelJson(jsonText)) as {
+    coachNote?: unknown;
+    items?: unknown;
+  };
+
+  const rawCoachNote =
+    typeof parsed.coachNote === 'string' && parsed.coachNote.trim()
+      ? parsed.coachNote.trim().slice(0, 160)
+      : undefined;
+
+  const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+  const items: RevisionChecklistItem[] = [];
+
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object') continue;
+    const entry = raw as Record<string, unknown>;
+    const rawChapterId = typeof entry.chapterId === 'string' ? entry.chapterId.trim() : '';
+    const candidate = candidateMap.get(rawChapterId);
+    if (!candidate) continue;
+    if (options.subjectOnly && candidate.subjectId !== options.subjectOnly) continue;
+
+    const rawTitle = typeof entry.title === 'string' ? entry.title.trim() : '';
+    const rawDirective = typeof entry.directive === 'string' ? entry.directive.trim() : '';
+    if (!rawTitle && !rawDirective) continue;
+
+    const parsedMins = Number(entry.estimatedMinutes);
+    const estimatedMinutes = Number.isFinite(parsedMins)
+      ? Math.max(5, Math.min(45, Math.round(parsedMins)))
+      : 12;
+
+    const mode = isValidRevisionActionMode(entry.mode) ? entry.mode : 'active_recall';
+    const priority: RevisionChecklistItem['priority'] =
+      entry.priority === 'high' || entry.priority === 'low' ? entry.priority : 'medium';
+
+    const fallbackReason =
+      candidate.daysOverdue > 0
+        ? `Overdue ${candidate.daysOverdue}d`
+        : candidate.volatilityLevel === 'high'
+        ? 'High Volatility'
+        : candidate.revisionCount === 0
+        ? 'First Revision'
+        : 'Due Today';
+
+    const reasonTag =
+      typeof entry.reasonTag === 'string' && entry.reasonTag.trim()
+        ? entry.reasonTag.trim().slice(0, 36)
+        : fallbackReason;
+
+    items.push({
+      id: createId('rev'),
+      subjectId: candidate.subjectId,
+      chapterId: candidate.chapterId,
+      title: rawTitle || `Revise ${candidate.chapterTitle}`,
+      directive:
+        rawDirective ||
+        `Do focused active recall on key formulas, NCERT lines, and mistakes in ${candidate.chapterTitle}.`,
+      mode,
+      estimatedMinutes,
+      reasonTag,
+      priority,
+      completed: false,
+      completedAt: null,
+      snoozedUntilDateKey: null,
+      linkedTaskId: null,
+    });
+  }
+
+  return {
+    dateKey: options.dateKey,
+    budget: options.budget,
+    modelUsed: options.modelUsed,
+    generatedAt: now,
+    ...(rawCoachNote ? { coachNote: rawCoachNote } : {}),
+    items,
+    updatedAt: now,
+  };
+}
+
+/**
+ * Generates a concrete, subject-wise (PCB) daily revision checklist using Gemini
+ * (defaulting to gemini-3.5-flash-lite) strictly constrained to studied eligible chapters.
+ */
+export async function generateDailyRevisionPlanWithGemini(
+  options: DailyRevisionPlanRequestOptions
+): Promise<DailyRevisionPlan> {
+  const scopedCandidates = options.subjectOnly
+    ? options.candidates.filter((c) => c.subjectId === options.subjectOnly)
+    : options.candidates;
+
+  if (scopedCandidates.length === 0) {
+    throw new Error('No eligible studied chapters are available for revision yet.');
+  }
+
+  const resolvedModel =
+    (options.model || DEFAULT_REVISION_GEMINI_MODEL).trim() || DEFAULT_REVISION_GEMINI_MODEL;
+  const schema = buildRevisionPlanResponseSchema(scopedCandidates, options.subjectOnly);
+
+  const budgetGuidance = options.subjectOnly
+    ? `Generate 2–3 focused revision items strictly for ${getSubjectMeta(options.subjectOnly).name}.`
+    : options.budget === 'light'
+    ? 'Target ~30 minutes total: generate 1 sharp item per active subject present in ELIGIBLE_CHAPTERS.'
+    : options.budget === 'deep'
+    ? 'Target ~90 minutes total: generate 2–3 items per active subject present in ELIGIBLE_CHAPTERS.'
+    : 'Target ~60 minutes total: generate 1–2 items per active subject present in ELIGIBLE_CHAPTERS.';
+
+  const candidateLines = scopedCandidates
+    .map((c) => {
+      const dueStr =
+        c.daysOverdue > 0
+          ? `OVERDUE ${c.daysOverdue}d`
+          : c.daysUntilDue === 0
+          ? 'DUE TODAY'
+          : c.daysUntilDue !== null
+          ? `due in ${c.daysUntilDue}d`
+          : 'unscheduled';
+      const mistakesStr =
+        c.activeMistakes.length > 0
+          ? c.activeMistakes
+              .map(
+                (m) =>
+                  `[${m.mistakeType}${m.repeatCount > 1 ? ` ${m.repeatCount}×` : ''}] ${m.title}${
+                    m.correctionNote ? ` -> Rule: ${m.correctionNote}` : ''
+                  }`
+              )
+              .join('; ')
+          : 'none';
+      const doubtsStr =
+        c.openDoubts.length > 0
+          ? c.openDoubts
+              .map((d) => `${d.title}${d.pyqYear ? ` (PYQ ${d.pyqYear})` : ''}`)
+              .join('; ')
+          : 'none';
+      const pyqStr = c.hasPyqTracker ? `PYQs done: ${c.completedPyqCount}` : 'PYQs: N/A';
+
+      return [
+        `- ${c.chapterId} | ${c.subjectId} | Cl.${c.classLevel} ${c.chapterTitle}`,
+        `  Status: ${c.coveragePercent}% covered | R${c.revisionCount} | ${dueStr} | Volatility: ${c.volatilityLevel} (${c.volatilityReasons.join(', ') || 'standard'}) | ${pyqStr}`,
+        `  Active Mistakes: ${mistakesStr}`,
+        `  Open Doubts: ${doubtsStr}`,
+      ].join('\n');
+    })
+    .join('\n');
+
+  const prompt = [
+    `You are Strike's NCERT Class 11/12 & NEET PCB Revision Coach generating a concrete daily revision checklist for ${options.dateKey}.`,
+    `Selected budget: ${REVISION_BUDGET_META[options.budget].label}.`,
+    'Rules:',
+    `1. ${budgetGuidance}`,
+    '2. ONLY use exact chapterId values listed in ELIGIBLE_CHAPTERS below, and match subjectId accurately.',
+    '3. Prioritize overdue chapters, high-volatility chapters, repeated/formula/NCERT-trap mistakes, and unrevised R0 chapters.',
+    '4. Write concrete, actionable directives telling the student EXACTLY what to do (cite their logged mistake titles, correctionNote rules, open doubts, or specific high-yield NCERT tables/exceptions/formulas for that chapter — never write generic "Revise chapter X").',
+    '5. Keep directives crisp, scannable plain text using clean Unicode math/chemistry symbols (Δ, →, ², ³, μ, Ω, H₂SO₄) with NO raw LaTeX delimiters ($...$ or \\(...\\)).',
+    '6. Keep coachNote to 1 motivating, concrete sentence (max 160 chars).',
+    '',
+    'ELIGIBLE_CHAPTERS:',
+    candidateLines,
+  ].join('\n');
+
+  const textPart = await callGeminiGenerateContent({
+    apiKey: options.apiKey,
+    model: resolvedModel,
+    parts: [{ text: prompt }],
+    temperature: 0.25,
+    responseSchema: schema,
+    fetchImpl: options.fetchImpl,
+  });
+
+  return parseGeminiRevisionPlanPayload(textPart, {
+    dateKey: options.dateKey,
+    budget: options.budget,
+    modelUsed: resolvedModel,
+    candidates: scopedCandidates,
+    subjectOnly: options.subjectOnly,
+  });
 }
 
 export async function testGeminiConnection(

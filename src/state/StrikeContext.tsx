@@ -13,7 +13,10 @@ import {
   ChapterStudyState,
   DEFAULT_CATEGORIES,
   DEFAULT_GEMINI_MODEL,
+  DEFAULT_REVISION_COVERAGE_THRESHOLD,
+  DEFAULT_REVISION_GEMINI_MODEL,
   DEFAULT_STUDY_SETTINGS,
+  DailyRevisionPlan,
   DoubtItem,
   DoubtSource,
   FirebaseWebConfig,
@@ -23,6 +26,8 @@ import {
   MistakeSource,
   MistakeType,
   PendingSuggestions,
+  RevisionBudgetPreset,
+  RevisionConfidence,
   StrikeExportPayload,
   StudySettings,
   SuggestedTaskItem,
@@ -42,12 +47,19 @@ import {
   toggleTaskCompletionLogic,
 } from './taskLogLogic';
 import {
+  buildDeterministicFallbackPlan,
+  computeChapterVolatilityProfile,
+  recordChapterRevisionLogic,
+  selectRevisionCandidatesForPrompt,
+} from './revisionLogic';
+import {
   BrainDumpFocusMode,
   ChapterSummaryScope,
   analyzeBrainDumpWithGemini,
   classifyStudyItemWithGemini,
   evaluateChapterCoverageWithGemini,
   explainDoubtWithGemini,
+  generateDailyRevisionPlanWithGemini,
   summarizeChapterItemsWithGemini,
 } from '../services/gemini';
 import {
@@ -76,12 +88,14 @@ import {
   subscribeUserLogs,
   subscribeUserMistakes,
   subscribeUserPreferences,
+  subscribeUserRevisionPlans,
   subscribeUserTasks,
   syncBatchToRemote,
   upsertChapterProgressRemote,
   upsertDoubtRemote,
   upsertLogRemote,
   upsertMistakeRemote,
+  upsertRevisionPlanRemote,
   upsertTaskRemote,
 } from '../services/firebase';
 import {
@@ -100,6 +114,7 @@ const STORAGE_KEYS = {
   chapterProgress: 'strike.chapterProgress.v1',
   doubts: 'strike.doubts.v1',
   mistakes: 'strike.mistakes.v1',
+  revisionPlans: 'strike.revisionPlans.v1',
   migratedDoubtsCategory: 'strike.migratedDoubtsCat.v1',
   migratedMistakesCategory: 'strike.migratedMistakesCat.v1',
 } as const;
@@ -150,6 +165,8 @@ interface StrikeContextValue {
   chapterProgress: Record<string, ChapterStudyState>;
   doubts: DoubtItem[];
   mistakes: MistakeItem[];
+  revisionPlans: Record<string, DailyRevisionPlan>;
+  isGeneratingRevisionPlan: boolean;
   evaluatingChapterIds: string[];
   summarizingChapterKeys: string[];
   pendingSuggestions: PendingSuggestions | null;
@@ -254,6 +271,28 @@ interface StrikeContextValue {
   deleteMistake: (mistakeId: string) => void;
   generateChapterSummary: (chapterId: string, scope: ChapterSummaryScope) => Promise<string>;
 
+  // Revision Planner actions
+  generateTodayRevisionPlan: (
+    budget?: RevisionBudgetPreset,
+    options?: { subjectOnly?: StudySubjectId }
+  ) => Promise<DailyRevisionPlan | null>;
+  completeRevisionItem: (
+    dateKey: string,
+    itemId: string,
+    confidence: RevisionConfidence,
+    options?: { alsoLogToday?: boolean }
+  ) => void;
+  uncheckRevisionItem: (dateKey: string, itemId: string) => void;
+  snoozeRevisionItemToTomorrow: (dateKey: string, itemId: string) => void;
+  unsnoozeRevisionItem: (dateKey: string, itemId: string) => void;
+  sendRevisionItemToPlan: (dateKey: string, itemId: string) => void;
+  logManualChapterRevision: (
+    chapterId: string,
+    confidence: RevisionConfidence,
+    options?: { alsoLogToday?: boolean }
+  ) => void;
+  setChapterRevisionEnrolled: (chapterId: string, enrolled: boolean) => void;
+
   // Suggestion sheet actions
   acceptSuggestedTask: (suggestionId: string, bucket: TaskBucket) => void;
   dismissSuggestedTask: (suggestionId: string) => void;
@@ -311,10 +350,20 @@ function normalizeStudySettings(raw?: Partial<StudySettings> | null): StudySetti
   const e = Number.isFinite(endRaw) ? Math.floor(endRaw) : DEFAULT_STUDY_SETTINGS.pyqYearEnd;
   const clampedStart = Math.max(1988, Math.min(2035, Math.min(s, e)));
   const clampedEnd = Math.max(1988, Math.min(2035, Math.max(s, e)));
+  const revisionModel =
+    typeof raw?.revisionModel === 'string' && raw.revisionModel.trim()
+      ? raw.revisionModel.trim()
+      : DEFAULT_REVISION_GEMINI_MODEL;
+  const threshRaw = Number(raw?.revisionCoverageThreshold);
+  const revisionCoverageThreshold = Number.isFinite(threshRaw)
+    ? Math.max(5, Math.min(100, Math.round(threshRaw)))
+    : DEFAULT_REVISION_COVERAGE_THRESHOLD;
   return {
     showArchivedNcert: Boolean(raw?.showArchivedNcert),
     pyqYearStart: clampedStart,
     pyqYearEnd: clampedEnd,
+    revisionModel,
+    revisionCoverageThreshold,
   };
 }
 
@@ -447,6 +496,10 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [mistakes, setMistakes] = useState<MistakeItem[]>(() =>
     sortMistakesForDisplay(loadLocalJson<MistakeItem[]>(STORAGE_KEYS.mistakes, []))
   );
+  const [revisionPlans, setRevisionPlans] = useState<Record<string, DailyRevisionPlan>>(() =>
+    loadLocalJson<Record<string, DailyRevisionPlan>>(STORAGE_KEYS.revisionPlans, {})
+  );
+  const [isGeneratingRevisionPlan, setIsGeneratingRevisionPlan] = useState(false);
   const [evaluatingChapterIds, setEvaluatingChapterIds] = useState<string[]>([]);
   const [summarizingChapterKeys, setSummarizingChapterKeys] = useState<string[]>([]);
   const [pendingSuggestions, setPendingSuggestions] = useState<PendingSuggestions | null>(null);
@@ -469,6 +522,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const chapterProgressRef = useRef(chapterProgress);
   const doubtsRef = useRef(doubts);
   const mistakesRef = useRef(mistakes);
+  const revisionPlansRef = useRef(revisionPlans);
   const hydratedUidRef = useRef<string | null>(null);
 
   const studySettings = useMemo(
@@ -580,6 +634,15 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [mistakes]);
 
+  useEffect(() => {
+    revisionPlansRef.current = revisionPlans;
+    try {
+      localStorage.setItem(STORAGE_KEYS.revisionPlans, JSON.stringify(revisionPlans));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [revisionPlans]);
+
   const showToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
     if (toastTimerRef.current) {
       window.clearTimeout(toastTimerRef.current);
@@ -669,6 +732,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     let initialProgressMerged = false;
     let initialDoubtsMerged = false;
     let initialMistakesMerged = false;
+    let initialRevisionPlansMerged = false;
 
     const handleErr = (err: Error) => {
       setSyncError(err.message);
@@ -794,6 +858,32 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       handleErr
     );
 
+    const unsubRevisionPlans = subscribeUserRevisionPlans(
+      fbHandles.db,
+      uid,
+      (remotePlans) => {
+        if (!initialRevisionPlansMerged && hydratedUidRef.current !== uid) {
+          initialRevisionPlansMerged = true;
+          const localOnly = Object.values(revisionPlansRef.current).filter(
+            (p) => !remotePlans[p.dateKey]
+          );
+          if (localOnly.length > 0) {
+            void syncBatchToRemote(fbHandles.db, uid, { upsertRevisionPlans: localOnly }).catch(
+              handleErr
+            );
+            const merged = { ...remotePlans };
+            for (const plan of localOnly) merged[plan.dateKey] = plan;
+            setRevisionPlans(merged);
+          } else {
+            setRevisionPlans(remotePlans);
+          }
+        } else {
+          setRevisionPlans(remotePlans);
+        }
+      },
+      handleErr
+    );
+
     const unsubPrefs = subscribeUserPreferences(
       fbHandles.db,
       uid,
@@ -824,6 +914,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       unsubProgress();
       unsubDoubts();
       unsubMistakes();
+      unsubRevisionPlans();
       unsubPrefs();
     };
   }, [fbHandles, user]);
@@ -1717,6 +1808,468 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [runRemote]
   );
 
+  // --- Revision Planner Actions ---
+  const generateTodayRevisionPlan = useCallback(
+    async (
+      budget?: RevisionBudgetPreset,
+      options?: { subjectOnly?: StudySubjectId }
+    ): Promise<DailyRevisionPlan | null> => {
+      const existingPlan = revisionPlansRef.current[todayKey];
+      const activeBudget = budget ?? existingPlan?.budget ?? 'standard';
+      const currentSettings = normalizeStudySettings(prefsRef.current.studySettings);
+
+      const candidates = selectRevisionCandidatesForPrompt({
+        chapterProgress: chapterProgressRef.current,
+        logs: logsRef.current,
+        mistakes: mistakesRef.current,
+        doubts: doubtsRef.current,
+        todayKey,
+        includeArchived: currentSettings.showArchivedNcert,
+        threshold: currentSettings.revisionCoverageThreshold,
+        subjectOnly: options?.subjectOnly,
+      });
+
+      if (candidates.length === 0) {
+        showToast(
+          options?.subjectOnly
+            ? `No eligible studied chapters in ${getSubjectMeta(options.subjectOnly).name} yet`
+            : `Study a chapter to ${currentSettings.revisionCoverageThreshold ?? DEFAULT_REVISION_COVERAGE_THRESHOLD}%+ coverage (or 2+ logs) first`,
+          'info'
+        );
+        return null;
+      }
+
+      const mergeWithExistingPlan = (generated: DailyRevisionPlan): DailyRevisionPlan => {
+        if (!options?.subjectOnly || !existingPlan) {
+          return generated;
+        }
+        const preservedItems = existingPlan.items.filter(
+          (item) => item.subjectId !== options.subjectOnly || item.completed
+        );
+        return {
+          ...existingPlan,
+          budget: activeBudget,
+          modelUsed: generated.modelUsed,
+          coachNote: existingPlan.coachNote || generated.coachNote,
+          items: [...preservedItems, ...generated.items],
+          updatedAt: Date.now(),
+        };
+      };
+
+      setIsGeneratingRevisionPlan(true);
+      try {
+        const apiKey = prefsRef.current.geminiApiKey.trim();
+        let generatedPlan: DailyRevisionPlan;
+        let usedOfflineFallback = false;
+
+        if (!apiKey) {
+          generatedPlan = buildDeterministicFallbackPlan({
+            dateKey: todayKey,
+            budget: activeBudget,
+            candidates,
+            subjectOnly: options?.subjectOnly,
+          });
+          usedOfflineFallback = true;
+        } else {
+          const model = currentSettings.revisionModel || DEFAULT_REVISION_GEMINI_MODEL;
+          generatedPlan = await generateDailyRevisionPlanWithGemini({
+            apiKey,
+            model,
+            dateKey: todayKey,
+            budget: activeBudget,
+            candidates,
+            subjectOnly: options?.subjectOnly,
+          });
+          if (generatedPlan.items.length === 0) {
+            generatedPlan = buildDeterministicFallbackPlan({
+              dateKey: todayKey,
+              budget: activeBudget,
+              candidates,
+              subjectOnly: options?.subjectOnly,
+            });
+            usedOfflineFallback = true;
+          }
+        }
+
+        const finalPlan = mergeWithExistingPlan(generatedPlan);
+        setRevisionPlans((prev) => ({ ...prev, [todayKey]: finalPlan }));
+        runRemote((db, uid) => upsertRevisionPlanRemote(db, uid, finalPlan));
+
+        if (usedOfflineFallback) {
+          showToast(
+            'Generated offline checklist — add Gemini API key in Settings for AI directives',
+            'info'
+          );
+        } else {
+          showToast(
+            options?.subjectOnly
+              ? `Refreshed ${getSubjectMeta(options.subjectOnly).name} revision checklist`
+              : 'Today’s revision checklist is ready',
+            'success'
+          );
+        }
+
+        return finalPlan;
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not generate revision checklist',
+          'error'
+        );
+        return null;
+      } finally {
+        setIsGeneratingRevisionPlan(false);
+      }
+    },
+    [runRemote, showToast, todayKey]
+  );
+
+  const completeRevisionItem = useCallback(
+    (
+      dateKey: string,
+      itemId: string,
+      confidence: RevisionConfidence,
+      options?: { alsoLogToday?: boolean }
+    ) => {
+      const plan = revisionPlansRef.current[dateKey];
+      if (!plan) return;
+      const targetItem = plan.items.find((i) => i.id === itemId);
+      if (!targetItem) return;
+
+      const now = Date.now();
+      const nextPlan: DailyRevisionPlan = {
+        ...plan,
+        items: plan.items.map((item) =>
+          item.id === itemId
+            ? {
+                ...item,
+                completed: true,
+                completedAt: now,
+                confidence,
+                snoozedUntilDateKey: null,
+              }
+            : item
+        ),
+        updatedAt: now,
+      };
+
+      const chapter = getChapterById(targetItem.chapterId);
+      const existingProgress = chapterProgressRef.current[targetItem.chapterId];
+      const volatility = chapter
+        ? computeChapterVolatilityProfile({
+            chapter,
+            progress: existingProgress,
+            mistakes: mistakesRef.current,
+            doubts: doubtsRef.current,
+          })
+        : null;
+
+      const nextProgress = recordChapterRevisionLogic({
+        chapterId: targetItem.chapterId,
+        existing: existingProgress,
+        volatilityLevel: volatility?.level,
+        confidence,
+        todayKey: dateKey,
+        now,
+      });
+
+      let createdLog: LogEntry | null = null;
+      if (options?.alsoLogToday) {
+        const chapTitle = chapter?.title ?? targetItem.chapterId;
+        createdLog = {
+          id: createId('log'),
+          dateKey: todayKey,
+          title: `Revised ${chapTitle}: ${targetItem.title} (R${nextProgress.revisionCount ?? 1})`,
+          category: 'Learning',
+          subjectId: chapter?.subjectId ?? targetItem.subjectId,
+          chapterId: chapter?.id ?? targetItem.chapterId,
+          source: 'manual',
+          linkedTaskId: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+
+      setRevisionPlans((prev) => ({ ...prev, [dateKey]: nextPlan }));
+      setChapterProgress((prev) => ({ ...prev, [nextProgress.chapterId]: nextProgress }));
+      if (createdLog) {
+        // Append directly without triggering background refreshChapterCoverageWithAi
+        setLogs((prev) => sortLogsForDisplay([createdLog!, ...prev]));
+      }
+
+      runRemote((db, uid) =>
+        syncBatchToRemote(db, uid, {
+          upsertRevisionPlans: [nextPlan],
+          upsertChapterProgress: [nextProgress],
+          upsertLogs: createdLog ? [createdLog] : undefined,
+        })
+      );
+
+      const chapTitle = chapter?.title ?? targetItem.chapterId;
+      showToast(
+        `Revised ${chapTitle} (R${nextProgress.revisionCount ?? 1}) · Next in ${nextProgress.revisionIntervalDays ?? 2}d`,
+        'success'
+      );
+    },
+    [runRemote, showToast, todayKey]
+  );
+
+  const uncheckRevisionItem = useCallback(
+    (dateKey: string, itemId: string) => {
+      const plan = revisionPlansRef.current[dateKey];
+      if (!plan) return;
+      const targetItem = plan.items.find((i) => i.id === itemId);
+      if (!targetItem || !targetItem.completed) return;
+
+      const now = Date.now();
+      const nextPlan: DailyRevisionPlan = {
+        ...plan,
+        items: plan.items.map((item) => {
+          if (item.id !== itemId) return item;
+          const { confidence: _prevConfidence, ...rest } = item;
+          return {
+            ...rest,
+            completed: false,
+            completedAt: null,
+          };
+        }),
+        updatedAt: now,
+      };
+
+      setRevisionPlans((prev) => ({ ...prev, [dateKey]: nextPlan }));
+      runRemote((db, uid) => upsertRevisionPlanRemote(db, uid, nextPlan));
+    },
+    [runRemote]
+  );
+
+  const snoozeRevisionItemToTomorrow = useCallback(
+    (dateKey: string, itemId: string) => {
+      const plan = revisionPlansRef.current[dateKey];
+      if (!plan) return;
+      const targetItem = plan.items.find((i) => i.id === itemId);
+      if (!targetItem) return;
+
+      const now = Date.now();
+      const nextDayKey = addDaysToDateKey(dateKey, 1);
+
+      const nextPlan: DailyRevisionPlan = {
+        ...plan,
+        items: plan.items.map((item) =>
+          item.id === itemId
+            ? {
+                ...item,
+                snoozedUntilDateKey: nextDayKey,
+              }
+            : item
+        ),
+        updatedAt: now,
+      };
+
+      const chapter = getChapterById(targetItem.chapterId);
+      const existingProgress = chapterProgressRef.current[targetItem.chapterId];
+      const nextProgress: ChapterStudyState = {
+        ...(existingProgress ?? {}),
+        chapterId: chapter?.id ?? targetItem.chapterId,
+        subjectId: chapter?.subjectId ?? targetItem.subjectId,
+        coveragePercent: existingProgress?.coveragePercent ?? 0,
+        coverageSource: existingProgress?.coverageSource ?? 'ai',
+        completedPyqYears: existingProgress?.completedPyqYears ?? [],
+        nextDueDateKey: nextDayKey,
+        updatedAt: now,
+      };
+
+      setRevisionPlans((prev) => ({ ...prev, [dateKey]: nextPlan }));
+      setChapterProgress((prev) => ({ ...prev, [nextProgress.chapterId]: nextProgress }));
+      runRemote((db, uid) =>
+        syncBatchToRemote(db, uid, {
+          upsertRevisionPlans: [nextPlan],
+          upsertChapterProgress: [nextProgress],
+        })
+      );
+      showToast('Snoozed to tomorrow', 'info');
+    },
+    [runRemote, showToast]
+  );
+
+  const unsnoozeRevisionItem = useCallback(
+    (dateKey: string, itemId: string) => {
+      const plan = revisionPlansRef.current[dateKey];
+      if (!plan) return;
+      const targetItem = plan.items.find((i) => i.id === itemId);
+      if (!targetItem || !targetItem.snoozedUntilDateKey) return;
+
+      const now = Date.now();
+      const nextPlan: DailyRevisionPlan = {
+        ...plan,
+        items: plan.items.map((item) =>
+          item.id === itemId
+            ? {
+                ...item,
+                snoozedUntilDateKey: null,
+              }
+            : item
+        ),
+        updatedAt: now,
+      };
+
+      const chapter = getChapterById(targetItem.chapterId);
+      const existingProgress = chapterProgressRef.current[targetItem.chapterId];
+      const nextProgress: ChapterStudyState = {
+        ...(existingProgress ?? {}),
+        chapterId: chapter?.id ?? targetItem.chapterId,
+        subjectId: chapter?.subjectId ?? targetItem.subjectId,
+        coveragePercent: existingProgress?.coveragePercent ?? 0,
+        coverageSource: existingProgress?.coverageSource ?? 'ai',
+        completedPyqYears: existingProgress?.completedPyqYears ?? [],
+        nextDueDateKey: dateKey,
+        updatedAt: now,
+      };
+
+      setRevisionPlans((prev) => ({ ...prev, [dateKey]: nextPlan }));
+      setChapterProgress((prev) => ({ ...prev, [nextProgress.chapterId]: nextProgress }));
+      runRemote((db, uid) =>
+        syncBatchToRemote(db, uid, {
+          upsertRevisionPlans: [nextPlan],
+          upsertChapterProgress: [nextProgress],
+        })
+      );
+      showToast('Restored to today’s checklist', 'info');
+    },
+    [runRemote, showToast]
+  );
+
+  const sendRevisionItemToPlan = useCallback(
+    (dateKey: string, itemId: string) => {
+      const plan = revisionPlansRef.current[dateKey];
+      if (!plan) return;
+      const targetItem = plan.items.find((i) => i.id === itemId);
+      if (!targetItem) return;
+
+      if (
+        targetItem.linkedTaskId &&
+        tasksRef.current.some((t) => t.id === targetItem.linkedTaskId)
+      ) {
+        showToast('Already added to Today’s Plan', 'info');
+        return;
+      }
+
+      const now = Date.now();
+      const chapter = getChapterById(targetItem.chapterId);
+      const task = createTaskRecord(targetItem.title, 'today', tasksRef.current, {
+        category: 'Learning',
+        subjectId: chapter?.subjectId ?? targetItem.subjectId,
+        chapterId: chapter?.id ?? targetItem.chapterId,
+        now,
+      });
+
+      const nextPlan: DailyRevisionPlan = {
+        ...plan,
+        items: plan.items.map((item) =>
+          item.id === itemId ? { ...item, linkedTaskId: task.id } : item
+        ),
+        updatedAt: now,
+      };
+
+      setTasks((prev) => sortTasksForDisplay([task, ...prev]));
+      setRevisionPlans((prev) => ({ ...prev, [dateKey]: nextPlan }));
+      runRemote((db, uid) =>
+        syncBatchToRemote(db, uid, {
+          upsertTasks: [task],
+          upsertRevisionPlans: [nextPlan],
+        })
+      );
+      showToast('Sent to Today’s Plan', 'success');
+    },
+    [runRemote, showToast]
+  );
+
+  const logManualChapterRevision = useCallback(
+    (
+      chapterId: string,
+      confidence: RevisionConfidence,
+      options?: { alsoLogToday?: boolean }
+    ) => {
+      const chapter = getChapterById(chapterId);
+      if (!chapter) return;
+
+      const now = Date.now();
+      const existingProgress = chapterProgressRef.current[chapterId];
+      const volatility = computeChapterVolatilityProfile({
+        chapter,
+        progress: existingProgress,
+        mistakes: mistakesRef.current,
+        doubts: doubtsRef.current,
+      });
+
+      const nextProgress = recordChapterRevisionLogic({
+        chapterId: chapter.id,
+        existing: existingProgress,
+        volatilityLevel: volatility.level,
+        confidence,
+        todayKey,
+        now,
+      });
+
+      let createdLog: LogEntry | null = null;
+      if (options?.alsoLogToday) {
+        createdLog = {
+          id: createId('log'),
+          dateKey: todayKey,
+          title: `Revised ${chapter.title} (R${nextProgress.revisionCount ?? 1})`,
+          category: 'Learning',
+          subjectId: chapter.subjectId,
+          chapterId: chapter.id,
+          source: 'manual',
+          linkedTaskId: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+
+      setChapterProgress((prev) => ({ ...prev, [chapter.id]: nextProgress }));
+      if (createdLog) {
+        setLogs((prev) => sortLogsForDisplay([createdLog!, ...prev]));
+      }
+
+      runRemote((db, uid) =>
+        syncBatchToRemote(db, uid, {
+          upsertChapterProgress: [nextProgress],
+          upsertLogs: createdLog ? [createdLog] : undefined,
+        })
+      );
+
+      showToast(
+        `Revised ${chapter.title} (R${nextProgress.revisionCount ?? 1}) · Next in ${nextProgress.revisionIntervalDays ?? 2}d`,
+        'success'
+      );
+    },
+    [runRemote, showToast, todayKey]
+  );
+
+  const setChapterRevisionEnrolled = useCallback(
+    (chapterId: string, enrolled: boolean) => {
+      const chapter = getChapterById(chapterId);
+      if (!chapter) return;
+      const existing = chapterProgressRef.current[chapterId];
+      const nextState: ChapterStudyState = {
+        ...(existing ?? {}),
+        chapterId: chapter.id,
+        subjectId: chapter.subjectId,
+        coveragePercent: existing?.coveragePercent ?? 0,
+        coverageSource: existing?.coverageSource ?? 'ai',
+        completedPyqYears: existing?.completedPyqYears ?? [],
+        revisionEnrolled: enrolled,
+        updatedAt: Date.now(),
+      };
+      setChapterProgress((prev) => ({ ...prev, [chapter.id]: nextState }));
+      runRemote((db, uid) => upsertChapterProgressRemote(db, uid, nextState));
+      showToast(
+        enrolled ? `Enrolled ${chapter.title} in Revision Planner` : `Paused revision for ${chapter.title}`,
+        'info'
+      );
+    },
+    [runRemote, showToast]
+  );
+
   // --- Gemini Brain Dump ---
   const processBrainDump = useCallback(
     async (
@@ -2140,6 +2693,11 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         mergedMistakesMap.set(m.id, m);
       }
 
+      const mergedRevisionPlans: Record<string, DailyRevisionPlan> = {
+        ...revisionPlansRef.current,
+        ...(payload.revisionPlans ?? {}),
+      };
+
       const nextTasks = sortTasksForDisplay(Array.from(mergedTasksMap.values()));
       const nextLogs = sortLogsForDisplay(Array.from(mergedLogsMap.values()));
       const nextDoubts = sortDoubtsForDisplay(Array.from(mergedDoubtsMap.values()));
@@ -2158,11 +2716,13 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setChapterProgress(mergedProgress);
       setDoubts(nextDoubts);
       setMistakes(nextMistakes);
+      setRevisionPlans(mergedRevisionPlans);
       setPreferences(nextPrefs);
 
       const importedProgressList = Object.values(payload.chapterProgress ?? {});
       const importedDoubtsList = payload.doubts ?? [];
       const importedMistakesList = payload.mistakes ?? [];
+      const importedRevisionPlansList = Object.values(payload.revisionPlans ?? {});
 
       runRemote((db, uid) =>
         syncBatchToRemote(db, uid, {
@@ -2171,6 +2731,8 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           upsertChapterProgress: importedProgressList.length > 0 ? importedProgressList : undefined,
           upsertDoubts: importedDoubtsList.length > 0 ? importedDoubtsList : undefined,
           upsertMistakes: importedMistakesList.length > 0 ? importedMistakesList : undefined,
+          upsertRevisionPlans:
+            importedRevisionPlansList.length > 0 ? importedRevisionPlansList : undefined,
           preferences: nextPrefs,
         })
       );
@@ -2179,6 +2741,8 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (importedDoubtsList.length > 0) extraSummary.push(`${importedDoubtsList.length} doubts`);
       if (importedMistakesList.length > 0)
         extraSummary.push(`${importedMistakesList.length} mistakes`);
+      if (importedRevisionPlansList.length > 0)
+        extraSummary.push(`${importedRevisionPlansList.length} revision plans`);
 
       showToast(
         `Imported ${payload.tasks.length} tasks, ${payload.logs.length} logs${
@@ -2271,6 +2835,8 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       chapterProgress,
       doubts,
       mistakes,
+      revisionPlans,
+      isGeneratingRevisionPlan,
       evaluatingChapterIds,
       summarizingChapterKeys,
       pendingSuggestions,
@@ -2305,6 +2871,14 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       incrementMistakeRepeat,
       deleteMistake,
       generateChapterSummary,
+      generateTodayRevisionPlan,
+      completeRevisionItem,
+      uncheckRevisionItem,
+      snoozeRevisionItemToTomorrow,
+      unsnoozeRevisionItem,
+      sendRevisionItemToPlan,
+      logManualChapterRevision,
+      setChapterRevisionEnrolled,
       acceptSuggestedTask,
       dismissSuggestedTask,
       acceptMatchedTask,
@@ -2343,6 +2917,8 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       chapterProgress,
       doubts,
       mistakes,
+      revisionPlans,
+      isGeneratingRevisionPlan,
       evaluatingChapterIds,
       summarizingChapterKeys,
       pendingSuggestions,
@@ -2377,6 +2953,14 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       incrementMistakeRepeat,
       deleteMistake,
       generateChapterSummary,
+      generateTodayRevisionPlan,
+      completeRevisionItem,
+      uncheckRevisionItem,
+      snoozeRevisionItemToTomorrow,
+      unsnoozeRevisionItem,
+      sendRevisionItemToPlan,
+      logManualChapterRevision,
+      setChapterRevisionEnrolled,
       acceptSuggestedTask,
       dismissSuggestedTask,
       acceptMatchedTask,

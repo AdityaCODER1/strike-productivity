@@ -215,4 +215,99 @@ describe('exporter service', () => {
     expect(md).toContain('[Mock #4]');
     expect(md).toContain('Rule / Fix: K₂SO₄ → 2K⁺ + SO₄²⁻');
   });
+
+  it('exports and restores v4 revisionPlans and chapter revision metadata in JSON and Markdown', () => {
+    const extras = {
+      chapterProgress: {
+        'phy-12-ray-optics': {
+          chapterId: 'phy-12-ray-optics',
+          subjectId: 'physics' as const,
+          coveragePercent: 75,
+          coverageSource: 'manual' as const,
+          completedPyqYears: [2024, 2023],
+          revisionEnrolled: true,
+          revisionCount: 2,
+          lastRevisedDateKey: '2026-11-23',
+          nextDueDateKey: '2026-11-28',
+          revisionIntervalDays: 5,
+          lastConfidence: 'okay' as const,
+          updatedAt: 10000,
+        },
+      },
+      studySettings: {
+        showArchivedNcert: false,
+        pyqYearStart: 2013,
+        pyqYearEnd: 2026,
+        revisionModel: 'gemini-3.5-flash-lite',
+        revisionCoverageThreshold: 35,
+      },
+      revisionPlans: {
+        '2026-11-23': {
+          dateKey: '2026-11-23',
+          budget: 'standard' as const,
+          modelUsed: 'gemini-3.5-flash-lite',
+          generatedAt: 9900,
+          coachNote: 'Lock down Ray Optics sign rules and prism formulas.',
+          items: [
+            {
+              id: 'rev_1',
+              subjectId: 'physics' as const,
+              chapterId: 'phy-12-ray-optics',
+              title: 'Mirror & Lens Sign Drill',
+              directive: 'Write mirror and lens maker equations from memory and test 3 sign cases.',
+              mode: 'formula_recall' as const,
+              estimatedMinutes: 15,
+              reasonTag: 'Overdue 2d',
+              priority: 'high' as const,
+              completed: true,
+              completedAt: 10000,
+              confidence: 'okay' as const,
+              snoozedUntilDateKey: null,
+              linkedTaskId: null,
+            },
+          ],
+          updatedAt: 10000,
+        },
+      },
+    };
+
+    const json = serializeToJson(
+      sampleTasks,
+      sampleLogs,
+      DEFAULT_CATEGORIES,
+      new Date(2026, 10, 23, 12, 0, 0),
+      extras
+    );
+    const restored = parseImportJson(json);
+
+    expect(restored.version).toBe(4);
+    expect(restored.chapterProgress?.['phy-12-ray-optics']).toMatchObject({
+      revisionEnrolled: true,
+      revisionCount: 2,
+      lastRevisedDateKey: '2026-11-23',
+      nextDueDateKey: '2026-11-28',
+      revisionIntervalDays: 5,
+      lastConfidence: 'okay',
+    });
+    expect(restored.studySettings?.revisionModel).toBe('gemini-3.5-flash-lite');
+    expect(restored.studySettings?.revisionCoverageThreshold).toBe(35);
+    expect(restored.revisionPlans?.['2026-11-23'].items).toHaveLength(1);
+    expect(restored.revisionPlans?.['2026-11-23'].items[0]).toMatchObject({
+      id: 'rev_1',
+      mode: 'formula_recall',
+      completed: true,
+      confidence: 'okay',
+    });
+
+    const md = serializeToMarkdown(
+      sampleTasks,
+      sampleLogs,
+      new Date(2026, 10, 23, 12, 0, 0),
+      extras
+    );
+    expect(md).toContain('## Revision Tracker');
+    expect(md).toContain(
+      'Physics Cl.12 — Ray Optics and Optical Instruments**: R2 · Last revised 2026-11-23 · Next due 2026-11-28 (okay)'
+    );
+  });
 });

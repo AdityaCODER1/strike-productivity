@@ -22,6 +22,7 @@ import { useStrike } from '../state/StrikeContext';
 import {
   CategoryColorToken,
   DEFAULT_GEMINI_MODEL,
+  DEFAULT_REVISION_GEMINI_MODEL,
   GEMINI_MODEL_PRESETS,
 } from '../types/models';
 import {
@@ -57,9 +58,11 @@ export const SettingsView: React.FC = () => {
     chapterProgress,
     doubts,
     mistakes,
+    revisionPlans,
     studySettings,
     preferences,
     updatePreferences,
+    updateStudySettings,
     addCategory,
     updateCategory,
     deleteCategory,
@@ -254,6 +257,7 @@ export const SettingsView: React.FC = () => {
       doubts,
       mistakes,
       studySettings,
+      revisionPlans,
     });
     triggerFileDownload(`strike-export-${toDateKey()}.md`, md, 'text/markdown;charset=utf-8');
     showToast('Exported Markdown journal', 'success');
@@ -265,6 +269,7 @@ export const SettingsView: React.FC = () => {
       doubts,
       mistakes,
       studySettings,
+      revisionPlans,
     });
     triggerFileDownload(`strike-backup-${toDateKey()}.json`, json, 'application/json');
     showToast('Exported JSON backup', 'success');
@@ -386,6 +391,27 @@ export const SettingsView: React.FC = () => {
               />
             </label>
           )}
+
+          <div className="field-label">
+            <label htmlFor="settings-revision-model">Revision Planner Model</label>
+            <select
+              id="settings-revision-model"
+              className="ios-select"
+              value={studySettings.revisionModel || DEFAULT_REVISION_GEMINI_MODEL}
+              onChange={(e) => updateStudySettings({ revisionModel: e.target.value })}
+            >
+              {GEMINI_MODEL_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.id === DEFAULT_REVISION_GEMINI_MODEL
+                    ? 'Gemini 3.5 Flash-Lite (Default)'
+                    : preset.label.replace(' (Default)', '')}
+                </option>
+              ))}
+            </select>
+            <span className="field-hint">
+              Used specifically for daily PCB revision checklists in Study → Revise.
+            </span>
+          </div>
 
           {geminiTestResult && (
             <div

@@ -1,11 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CalendarClock,
   Check,
   CheckCircle2,
   FileText,
+  Flame,
   HelpCircle,
   Loader2,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
   SlidersHorizontal,
@@ -18,8 +22,13 @@ import {
   getSubjectMeta,
   isLearningCategoryName,
 } from '../data/ncertCatalog';
+import { DEFAULT_REVISION_COVERAGE_THRESHOLD } from '../types/models';
 import { useStrike } from '../state/StrikeContext';
-import { formatDateHeading, toDateKey } from '../utils/date';
+import {
+  computeNextRevisionIntervalDays,
+  evaluateChapterRevisionStatus,
+} from '../state/revisionLogic';
+import { formatDateHeading } from '../utils/date';
 
 interface ChapterDetailSheetProps {
   chapter: NcertChapter | null;
@@ -37,6 +46,7 @@ export const ChapterDetailSheet: React.FC<ChapterDetailSheetProps> = ({
   onOpenChapterSummary,
 }) => {
   const {
+    todayKey,
     logs,
     tasks,
     doubts,
@@ -49,6 +59,8 @@ export const ChapterDetailSheet: React.FC<ChapterDetailSheetProps> = ({
     setChapterPyqYears,
     setManualChapterCoverage,
     refreshChapterCoverageWithAi,
+    logManualChapterRevision,
+    setChapterRevisionEnrolled,
     addManualLog,
     addTask,
     toggleTaskCompletion,
@@ -58,8 +70,8 @@ export const ChapterDetailSheet: React.FC<ChapterDetailSheetProps> = ({
   const [quickWorkTitle, setQuickWorkTitle] = useState('');
   const [quickMode, setQuickMode] = useState<'log' | 'plan'>('log');
   const [showManualSlider, setShowManualSlider] = useState(false);
+  const [showMarkRevisedPicker, setShowMarkRevisedPicker] = useState(false);
 
-  const todayKey = toDateKey();
   const hasGeminiKey = Boolean(preferences.geminiApiKey.trim());
 
   const pyqYears = useMemo(
@@ -89,6 +101,27 @@ export const ChapterDetailSheet: React.FC<ChapterDetailSheetProps> = ({
     return mistakes.filter((m) => m.chapterId === chapter.id && m.status === 'active').length;
   }, [chapter, mistakes]);
 
+  const revisionStatus = useMemo(() => {
+    if (!chapter) return null;
+    return evaluateChapterRevisionStatus({
+      chapter,
+      progress: chapterProgress[chapter.id],
+      logs,
+      mistakes,
+      doubts,
+      todayKey,
+      threshold: studySettings.revisionCoverageThreshold ?? DEFAULT_REVISION_COVERAGE_THRESHOLD,
+    });
+  }, [
+    chapter,
+    chapterProgress,
+    logs,
+    mistakes,
+    doubts,
+    todayKey,
+    studySettings.revisionCoverageThreshold,
+  ]);
+
   if (!chapter) return null;
 
   const subjectMeta = getSubjectMeta(chapter.subjectId);
@@ -96,6 +129,25 @@ export const ChapterDetailSheet: React.FC<ChapterDetailSheetProps> = ({
   const coveragePercent = progress?.coveragePercent ?? 0;
   const completedPyqYears = progress?.completedPyqYears ?? [];
   const isEvaluating = evaluatingChapterIds.includes(chapter.id);
+
+  const revisionCount = revisionStatus?.revisionCount ?? progress?.revisionCount ?? 0;
+  const isEnrolled = revisionStatus?.eligible ?? false;
+  const volatilityLevel = revisionStatus?.volatility.level ?? 'medium';
+  const shakyDays = computeNextRevisionIntervalDays({
+    existing: progress,
+    volatilityLevel,
+    confidence: 'shaky',
+  });
+  const okayDays = computeNextRevisionIntervalDays({
+    existing: progress,
+    volatilityLevel,
+    confidence: 'okay',
+  });
+  const solidDays = computeNextRevisionIntervalDays({
+    existing: progress,
+    volatilityLevel,
+    confidence: 'solid',
+  });
 
   const handleQuickAdd = (e: React.FormEvent) => {
     e.preventDefault();
@@ -227,6 +279,130 @@ export const ChapterDetailSheet: React.FC<ChapterDetailSheetProps> = ({
                 value={coveragePercent}
                 onChange={(e) => setManualChapterCoverage(chapter.id, Number(e.target.value))}
               />
+            </div>
+          )}
+        </div>
+
+        {/* Revision Cycle Card */}
+        <div className="study-coverage-box" aria-label="Revision cycle">
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <div className="row-gap" style={{ gap: 7 }}>
+              <CalendarClock size={14} style={{ color: 'var(--accent-blue)' }} />
+              <span className="ios-group-title" style={{ fontSize: 12 }}>
+                Revision Cycle
+              </span>
+              <span className="revision-cycle-badge">R{revisionCount}</span>
+              {volatilityLevel === 'high' && (
+                <span className="revision-volatility-pill">
+                  <Flame size={10} />
+                  Volatile
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              className="btn btn--secondary btn--sm btn--pill"
+              onClick={() => setChapterRevisionEnrolled(chapter.id, !isEnrolled)}
+            >
+              {isEnrolled ? (
+                <>
+                  <Pause size={12} />
+                  Pause Revision
+                </>
+              ) : (
+                <>
+                  <Play size={12} />
+                  Enroll Revision
+                </>
+              )}
+            </button>
+          </div>
+
+          <div className="revision-meta-row">
+            <span className="log-meta-note">
+              Last revised:{' '}
+              {revisionStatus?.lastRevisedDateKey
+                ? formatDateHeading(revisionStatus.lastRevisedDateKey, todayKey)
+                : 'Never'}
+            </span>
+            <span className="log-meta-note">·</span>
+            <span
+              className={`revision-due-label ${
+                (revisionStatus?.daysOverdue ?? 0) > 0
+                  ? 'revision-due-label--overdue'
+                  : revisionStatus?.daysUntilDue === 0
+                  ? 'revision-due-label--today'
+                  : ''
+              }`}
+            >
+              {!isEnrolled
+                ? progress?.revisionEnrolled === false
+                  ? 'Paused'
+                  : 'Not enrolled yet'
+                : revisionStatus?.nextDueDateKey
+                ? `Next due: ${formatDateHeading(revisionStatus.nextDueDateKey, todayKey)}`
+                : 'Ready to revise'}
+            </span>
+          </div>
+
+          <div className="row-gap" style={{ justifyContent: 'space-between' }}>
+            <button
+              type="button"
+              className={`btn btn--sm btn--pill ${
+                showMarkRevisedPicker ? 'btn--primary' : 'btn--tinted'
+              }`}
+              aria-expanded={showMarkRevisedPicker}
+              onClick={() => setShowMarkRevisedPicker((v) => !v)}
+            >
+              <Check size={13} />
+              Mark Revised
+            </button>
+            {progress?.lastConfidence && (
+              <span className="log-meta-note">
+                Last recall:{' '}
+                {progress.lastConfidence === 'shaky'
+                  ? 'Shaky'
+                  : progress.lastConfidence === 'solid'
+                  ? 'Solid'
+                  : 'Okay'}
+              </span>
+            )}
+          </div>
+
+          {showMarkRevisedPicker && (
+            <div className="revision-confidence-bar" role="group" aria-label="Rate chapter recall">
+              <div className="revision-confidence-pills">
+                <button
+                  type="button"
+                  className="revision-confidence-pill revision-confidence-pill--shaky"
+                  onClick={() => {
+                    logManualChapterRevision(chapter.id, 'shaky', { alsoLogToday: true });
+                    setShowMarkRevisedPicker(false);
+                  }}
+                >
+                  Shaky · {shakyDays}d
+                </button>
+                <button
+                  type="button"
+                  className="revision-confidence-pill revision-confidence-pill--okay"
+                  onClick={() => {
+                    logManualChapterRevision(chapter.id, 'okay', { alsoLogToday: true });
+                    setShowMarkRevisedPicker(false);
+                  }}
+                >
+                  Okay · {okayDays}d
+                </button>
+                <button
+                  type="button"
+                  className="revision-confidence-pill revision-confidence-pill--solid"
+                  onClick={() => {
+                    logManualChapterRevision(chapter.id, 'solid', { alsoLogToday: true });
+                    setShowMarkRevisedPicker(false);
+                  }}
+                >
+                  Solid · {solidDays}d
+                </button>
+              </div>
             </div>
           )}
         </div>
