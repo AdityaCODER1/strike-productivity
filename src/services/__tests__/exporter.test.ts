@@ -310,4 +310,122 @@ describe('exporter service', () => {
       'Physics Cl.12 — Ray Optics and Optical Instruments**: R2 · Last revised 2026-11-23 · Next due 2026-11-28 (okay)'
     );
   });
+
+  it('exports and restores v4 vaultResources and LogEntry.isRevision in JSON and ## Chapter Vault Markdown', () => {
+    const revisedLogs: LogEntry[] = [
+      ...sampleLogs,
+      {
+        id: 'log_rev_1',
+        dateKey: '2026-11-23',
+        title: 'Revised Ray Optics sign conventions',
+        category: 'Learning',
+        subjectId: 'physics',
+        chapterId: 'phy-12-ray-optics',
+        isRevision: true,
+        revisionConfidence: 'shaky',
+        source: 'brain_dump',
+        linkedTaskId: null,
+        createdAt: 6000,
+        updatedAt: 6000,
+      },
+    ];
+
+    const extras = {
+      vaultResources: [
+        {
+          id: 'vault_img_1',
+          subjectId: 'chemistry' as const,
+          chapterId: 'chem-12-d-f-block',
+          title: 'd-Block Oxidation State Trends',
+          resourceType: 'image' as const,
+          tag: 'trends' as const,
+          note: 'Check Mn and Cr anomalies',
+          fileName: 'd-block-trends.webp',
+          mimeType: 'image/webp',
+          sizeBytes: 12000,
+          inlineDataUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQ',
+          syncState: 'cloud' as const,
+          createdAt: 11000,
+          updatedAt: 11000,
+        },
+        {
+          id: 'vault_pdf_local',
+          subjectId: 'physics' as const,
+          chapterId: 'phy-12-ray-optics',
+          title: 'NCERT Ray Optics Complete PDF',
+          resourceType: 'pdf' as const,
+          tag: 'ncert_pdf' as const,
+          fileName: 'ray-optics.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 2400000,
+          inlineDataUrl: 'data:application/pdf;base64,JVBERi0xLjQ=',
+          syncState: 'local_only' as const,
+          createdAt: 12000,
+          updatedAt: 12000,
+        },
+        {
+          id: 'vault_link_1',
+          subjectId: 'biology' as const,
+          chapterId: 'bio-11-plant-kingdom',
+          title: 'Plant Kingdom Algae Table Drive Link',
+          resourceType: 'link' as const,
+          tag: 'volatile_facts' as const,
+          externalUrl: 'https://drive.google.com/file/d/abc123/view',
+          inlineDataUrl: null,
+          syncState: 'cloud' as const,
+          createdAt: 13000,
+          updatedAt: 13000,
+        },
+      ],
+    };
+
+    const json = serializeToJson(
+      sampleTasks,
+      revisedLogs,
+      DEFAULT_CATEGORIES,
+      new Date(2026, 10, 23, 12, 0, 0),
+      extras
+    );
+    const restored = parseImportJson(json);
+
+    expect(restored.version).toBe(4);
+    const restoredRevLog = restored.logs.find((l) => l.id === 'log_rev_1');
+    expect(restoredRevLog).toMatchObject({
+      isRevision: true,
+      revisionConfidence: 'shaky',
+      chapterId: 'phy-12-ray-optics',
+    });
+
+    expect(restored.vaultResources).toHaveLength(3);
+    expect(restored.vaultResources?.find((v) => v.id === 'vault_img_1')).toMatchObject({
+      resourceType: 'image',
+      tag: 'trends',
+      syncState: 'cloud',
+      inlineDataUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQ',
+    });
+    // local_only PDF exports metadata cleanly without inline base64 bloat
+    expect(restored.vaultResources?.find((v) => v.id === 'vault_pdf_local')).toMatchObject({
+      resourceType: 'pdf',
+      tag: 'ncert_pdf',
+      syncState: 'local_only',
+      inlineDataUrl: null,
+    });
+    expect(restored.vaultResources?.find((v) => v.id === 'vault_link_1')).toMatchObject({
+      resourceType: 'link',
+      externalUrl: 'https://drive.google.com/file/d/abc123/view',
+      syncState: 'cloud',
+    });
+
+    const md = serializeToMarkdown(
+      sampleTasks,
+      revisedLogs,
+      new Date(2026, 10, 23, 12, 0, 0),
+      extras
+    );
+    expect(md).toContain('Revised Ray Optics sign conventions `[Revised]`');
+    expect(md).toContain('## Chapter Vault');
+    expect(md).toContain('**[Image]** d-Block Oxidation State Trends `Trends`');
+    expect(md).toContain('**[PDF]** NCERT Ray Optics Complete PDF `NCERT PDF`');
+    expect(md).toContain('**[Link]** Plant Kingdom Algae Table Drive Link `Volatile Facts`');
+  });
 });

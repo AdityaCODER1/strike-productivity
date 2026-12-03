@@ -34,7 +34,10 @@ import {
   TaskBucket,
   TaskItem,
   UserPreferences,
+  VaultResource,
+  VaultResourceTag,
   isValidMistakeType,
+  isValidVaultResourceTag,
 } from '../types/models';
 import {
   createTaskRecord,
@@ -68,12 +71,26 @@ import {
   saveDoubtImageLocal,
 } from '../services/doubtImageCache';
 import {
+  blobToDataUrl,
+  dataUrlToBlob,
+  deleteVaultBlobLocal,
+  listVaultBlobIdsLocal,
+  loadVaultBlobLocal,
+  saveVaultBlobLocal,
+} from '../services/vaultFileCache';
+import {
+  MAX_CLOUD_INLINE_BYTES,
+  MAX_VAULT_PDF_BYTES,
+  prepareVaultImageFile,
+} from '../utils/imageCompression';
+import {
   FirebaseHandles,
   clearLocalFirebaseConfig,
   deleteDoubtRemote,
   deleteLogRemote,
   deleteMistakeRemote,
   deleteTaskRemote,
+  deleteVaultResourceRemote,
   initFirebaseIfConfigured,
   reinitializeFirebaseWithConfig,
   savePreferencesRemote,
@@ -90,6 +107,7 @@ import {
   subscribeUserPreferences,
   subscribeUserRevisionPlans,
   subscribeUserTasks,
+  subscribeUserVaultResources,
   syncBatchToRemote,
   upsertChapterProgressRemote,
   upsertDoubtRemote,
@@ -97,6 +115,7 @@ import {
   upsertMistakeRemote,
   upsertRevisionPlanRemote,
   upsertTaskRemote,
+  upsertVaultResourceRemote,
 } from '../services/firebase';
 import {
   beginDirectGoogleSignIn,
@@ -115,6 +134,7 @@ const STORAGE_KEYS = {
   doubts: 'strike.doubts.v1',
   mistakes: 'strike.mistakes.v1',
   revisionPlans: 'strike.revisionPlans.v1',
+  vaultResources: 'strike.vaultResources.v1',
   migratedDoubtsCategory: 'strike.migratedDoubtsCat.v1',
   migratedMistakesCategory: 'strike.migratedMistakesCat.v1',
 } as const;
@@ -155,6 +175,30 @@ export interface NewMistakeInput {
   source?: MistakeSource;
 }
 
+export interface NewVaultFileInput {
+  subjectId: StudySubjectId;
+  chapterId: string;
+  title: string;
+  tag: VaultResourceTag;
+  note?: string;
+  file: File;
+}
+
+export interface NewVaultLinkInput {
+  subjectId: StudySubjectId;
+  chapterId: string;
+  title: string;
+  tag: VaultResourceTag;
+  note?: string;
+  externalUrl: string;
+}
+
+export interface ResolvedVaultBlobUrl {
+  url: string;
+  mimeType: string;
+  isObjectUrl: boolean;
+}
+
 interface StrikeContextValue {
   todayKey: string;
   tomorrowKey: string;
@@ -166,6 +210,8 @@ interface StrikeContextValue {
   doubts: DoubtItem[];
   mistakes: MistakeItem[];
   revisionPlans: Record<string, DailyRevisionPlan>;
+  vaultResources: VaultResource[];
+  localVaultBlobIds: string[];
   isGeneratingRevisionPlan: boolean;
   evaluatingChapterIds: string[];
   summarizingChapterKeys: string[];
@@ -210,6 +256,7 @@ interface StrikeContextValue {
     suggestionsCount: number;
     doubtsCount: number;
     mistakesCount: number;
+    revisedChaptersCount: number;
   }>;
   isProcessingDump: boolean;
 
@@ -292,6 +339,19 @@ interface StrikeContextValue {
     options?: { alsoLogToday?: boolean }
   ) => void;
   setChapterRevisionEnrolled: (chapterId: string, enrolled: boolean) => void;
+
+  // Chapter Study Vault actions
+  addVaultFileResource: (input: NewVaultFileInput) => Promise<VaultResource>;
+  addVaultLinkResource: (input: NewVaultLinkInput) => VaultResource;
+  reattachVaultFile: (resourceId: string, file: File) => Promise<void>;
+  updateVaultResource: (
+    resourceId: string,
+    patch: Partial<
+      Pick<VaultResource, 'title' | 'tag' | 'note' | 'subjectId' | 'chapterId' | 'externalUrl'>
+    >
+  ) => void;
+  deleteVaultResource: (resourceId: string) => void;
+  resolveVaultResourceBlobUrl: (resourceId: string) => Promise<ResolvedVaultBlobUrl | null>;
 
   // Suggestion sheet actions
   acceptSuggestedTask: (suggestionId: string, bucket: TaskBucket) => void;
@@ -475,6 +535,48 @@ function stripImagesForLocalStorage(doubts: DoubtItem[]): DoubtItem[] {
   }));
 }
 
+function sortVaultResourcesForDisplay(resources: VaultResource[]): VaultResource[] {
+  return [...resources].sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+function stripVaultBinariesForLocalStorage(resources: VaultResource[]): VaultResource[] {
+  return resources.map((r) => ({
+    ...r,
+    inlineDataUrl: null,
+  }));
+}
+
+const CONFIDENCE_RANK: Record<RevisionConfidence, number> = {
+  shaky: 0,
+  okay: 1,
+  solid: 2,
+};
+
+function pickCautiousConfidence(
+  a: RevisionConfidence,
+  b: RevisionConfidence
+): RevisionConfidence {
+  return CONFIDENCE_RANK[a] <= CONFIDENCE_RANK[b] ? a : b;
+}
+
+function normalizeVaultExternalUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    throw new Error('Enter a link URL first.');
+  }
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    throw new Error('Enter a valid http:// or https:// link.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Only http:// and https:// links are supported.');
+  }
+  return parsed.toString();
+}
+
 export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [todayKey, setTodayKey] = useState<string>(() => toDateKey());
   const tomorrowKey = useMemo(() => addDaysToDateKey(todayKey, 1), [todayKey]);
@@ -499,6 +601,10 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [revisionPlans, setRevisionPlans] = useState<Record<string, DailyRevisionPlan>>(() =>
     loadLocalJson<Record<string, DailyRevisionPlan>>(STORAGE_KEYS.revisionPlans, {})
   );
+  const [vaultResources, setVaultResources] = useState<VaultResource[]>(() =>
+    sortVaultResourcesForDisplay(loadLocalJson<VaultResource[]>(STORAGE_KEYS.vaultResources, []))
+  );
+  const [localVaultBlobIds, setLocalVaultBlobIds] = useState<string[]>([]);
   const [isGeneratingRevisionPlan, setIsGeneratingRevisionPlan] = useState(false);
   const [evaluatingChapterIds, setEvaluatingChapterIds] = useState<string[]>([]);
   const [summarizingChapterKeys, setSummarizingChapterKeys] = useState<string[]>([]);
@@ -523,7 +629,17 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const doubtsRef = useRef(doubts);
   const mistakesRef = useRef(mistakes);
   const revisionPlansRef = useRef(revisionPlans);
+  const vaultResourcesRef = useRef(vaultResources);
   const hydratedUidRef = useRef<string | null>(null);
+
+  tasksRef.current = tasks;
+  logsRef.current = logs;
+  prefsRef.current = preferences;
+  chapterProgressRef.current = chapterProgress;
+  doubtsRef.current = doubts;
+  mistakesRef.current = mistakes;
+  revisionPlansRef.current = revisionPlans;
+  vaultResourcesRef.current = vaultResources;
 
   const studySettings = useMemo(
     () => normalizeStudySettings(preferences.studySettings),
@@ -564,6 +680,43 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (cancelled || Object.keys(imageMap).length === 0) return;
       setDoubts((prev) =>
         prev.map((d) => (!d.imageDataUrl && imageMap[d.id] ? { ...d, imageDataUrl: imageMap[d.id] } : d))
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Hydrate local Vault blob IDs and compact cloud inlineDataUrl thumbnails from IndexedDB on mount
+  useEffect(() => {
+    let cancelled = false;
+    listVaultBlobIdsLocal().then(async (ids) => {
+      if (cancelled || ids.length === 0) return;
+      setLocalVaultBlobIds(ids);
+
+      const idSet = new Set(ids);
+      const needsHydration = vaultResourcesRef.current.filter(
+        (r) => r.syncState === 'cloud' && r.resourceType !== 'link' && !r.inlineDataUrl && idSet.has(r.id)
+      );
+      if (needsHydration.length === 0) return;
+
+      const hydratedMap = new Map<string, string>();
+      await Promise.all(
+        needsHydration.map(async (r) => {
+          const blob = await loadVaultBlobLocal(r.id);
+          if (!blob || blob.size > MAX_CLOUD_INLINE_BYTES) return;
+          try {
+            const dataUrl = await blobToDataUrl(blob);
+            hydratedMap.set(r.id, dataUrl);
+          } catch {
+            // Ignore unreadable blob
+          }
+        })
+      );
+
+      if (cancelled || hydratedMap.size === 0) return;
+      setVaultResources((prev) =>
+        prev.map((r) => (!r.inlineDataUrl && hydratedMap.has(r.id) ? { ...r, inlineDataUrl: hydratedMap.get(r.id)! } : r))
       );
     });
     return () => {
@@ -642,6 +795,18 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       // Ignore storage quota errors
     }
   }, [revisionPlans]);
+
+  useEffect(() => {
+    vaultResourcesRef.current = vaultResources;
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.vaultResources,
+        JSON.stringify(stripVaultBinariesForLocalStorage(vaultResources))
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [vaultResources]);
 
   const showToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
     if (toastTimerRef.current) {
@@ -733,6 +898,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     let initialDoubtsMerged = false;
     let initialMistakesMerged = false;
     let initialRevisionPlansMerged = false;
+    let initialVaultMerged = false;
 
     const handleErr = (err: Error) => {
       setSyncError(err.message);
@@ -884,6 +1050,46 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       handleErr
     );
 
+    const unsubVaultResources = subscribeUserVaultResources(
+      fbHandles.db,
+      uid,
+      (remoteResources) => {
+        // Cache any cloud-synced inline images / small PDFs into local IndexedDB for offline viewing
+        const cachedIds: string[] = [];
+        for (const res of remoteResources) {
+          if (res.inlineDataUrl && res.resourceType !== 'link') {
+            try {
+              const blob = dataUrlToBlob(res.inlineDataUrl);
+              void saveVaultBlobLocal(res.id, blob);
+              cachedIds.push(res.id);
+            } catch {
+              // Ignore malformed data URL
+            }
+          }
+        }
+        if (cachedIds.length > 0) {
+          setLocalVaultBlobIds((prev) => Array.from(new Set([...prev, ...cachedIds])));
+        }
+
+        if (!initialVaultMerged && hydratedUidRef.current !== uid) {
+          initialVaultMerged = true;
+          const remoteIds = new Set(remoteResources.map((r) => r.id));
+          const localOnly = vaultResourcesRef.current.filter((r) => !remoteIds.has(r.id));
+          if (localOnly.length > 0) {
+            void syncBatchToRemote(fbHandles.db, uid, { upsertVaultResources: localOnly }).catch(
+              handleErr
+            );
+            setVaultResources(sortVaultResourcesForDisplay([...remoteResources, ...localOnly]));
+          } else {
+            setVaultResources(sortVaultResourcesForDisplay(remoteResources));
+          }
+        } else {
+          setVaultResources(sortVaultResourcesForDisplay(remoteResources));
+        }
+      },
+      handleErr
+    );
+
     const unsubPrefs = subscribeUserPreferences(
       fbHandles.db,
       uid,
@@ -915,6 +1121,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       unsubDoubts();
       unsubMistakes();
       unsubRevisionPlans();
+      unsubVaultResources();
       unsubPrefs();
     };
   }, [fbHandles, user]);
@@ -1188,29 +1395,137 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const toggleTaskCompletion = useCallback(
     (taskId: string) => {
+      const now = Date.now();
       const result = toggleTaskCompletionLogic(
         { tasks: tasksRef.current, logs: logsRef.current },
         taskId,
         prefsRef.current.categories,
-        { todayKey }
+        { todayKey, now }
       );
       if (!result) return;
 
+      let finalCreatedLog = result.createdLog;
+      let finalLogs = result.nextState.logs;
+      const updatedPlans: DailyRevisionPlan[] = [];
+      const updatedProgressList: ChapterStudyState[] = [];
+      const revisedChapterIds = new Set<string>();
+
+      // Plan-to-Revision Sync: checking off a task sent from Revise auto-completes its checklist item & advances R#
+      if (result.updatedTask.completed) {
+        const allPlans = revisionPlansRef.current;
+        const planKeys = Object.keys(allPlans).sort((a, b) =>
+          a === todayKey ? -1 : b === todayKey ? 1 : b.localeCompare(a)
+        );
+        const workingProgress: Record<string, ChapterStudyState> = { ...chapterProgressRef.current };
+
+        for (const planKey of planKeys) {
+          const plan = allPlans[planKey];
+          if (!plan) continue;
+          let planChanged = false;
+          const nextItems = plan.items.map((item) => {
+            if (item.linkedTaskId === taskId && !item.completed) {
+              planChanged = true;
+              revisedChapterIds.add(item.chapterId);
+              return {
+                ...item,
+                completed: true,
+                completedAt: now,
+                confidence: 'okay' as RevisionConfidence,
+                snoozedUntilDateKey: null,
+              };
+            }
+            return item;
+          });
+
+          if (planChanged) {
+            updatedPlans.push({
+              ...plan,
+              items: nextItems,
+              updatedAt: now,
+            });
+          }
+        }
+
+        for (const chapterId of revisedChapterIds) {
+          const chapter = getChapterById(chapterId);
+          const existingProgress = workingProgress[chapterId];
+          const volatility = chapter
+            ? computeChapterVolatilityProfile({
+                chapter,
+                progress: existingProgress,
+                mistakes: mistakesRef.current,
+                doubts: doubtsRef.current,
+              })
+            : null;
+          const nextProg = recordChapterRevisionLogic({
+            chapterId,
+            existing: existingProgress,
+            volatilityLevel: volatility?.level,
+            confidence: 'okay',
+            todayKey,
+            now,
+          });
+          workingProgress[chapterId] = nextProg;
+          updatedProgressList.push(nextProg);
+        }
+
+        if (revisedChapterIds.size > 0 && finalCreatedLog) {
+          const revisedLog: LogEntry = {
+            ...finalCreatedLog,
+            isRevision: true,
+            revisionConfidence: 'okay',
+          };
+          finalCreatedLog = revisedLog;
+          finalLogs = finalLogs.map((l) => (l.id === revisedLog.id ? revisedLog : l));
+        }
+
+        if (updatedPlans.length > 0) {
+          setRevisionPlans((prev) => {
+            const next = { ...prev };
+            for (const plan of updatedPlans) next[plan.dateKey] = plan;
+            return next;
+          });
+        }
+        if (updatedProgressList.length > 0) {
+          setChapterProgress((prev) => {
+            const next = { ...prev };
+            for (const prog of updatedProgressList) next[prog.chapterId] = prog;
+            return next;
+          });
+        }
+      }
+
       setTasks(sortTasksForDisplay(result.nextState.tasks));
-      setLogs(sortLogsForDisplay(result.nextState.logs));
+      setLogs(sortLogsForDisplay(finalLogs));
 
       runRemote((db, uid) =>
         syncBatchToRemote(db, uid, {
           upsertTasks: [result.updatedTask],
-          upsertLogs: result.createdLog ? [result.createdLog] : undefined,
+          upsertLogs: finalCreatedLog ? [finalCreatedLog] : undefined,
           deleteLogIds: result.deletedLogId ? [result.deletedLogId] : undefined,
+          upsertRevisionPlans: updatedPlans.length > 0 ? updatedPlans : undefined,
+          upsertChapterProgress: updatedProgressList.length > 0 ? updatedProgressList : undefined,
         })
       );
 
-      if (result.createdLog) {
-        showToast('Checked off & added to Today’s log', 'success');
-        if (isLearningCategoryName(result.createdLog.category)) {
-          void autoTagLogAndEvaluate(result.createdLog, result.updatedTask.id);
+      if (finalCreatedLog) {
+        if (updatedProgressList.length > 0) {
+          const firstProg = updatedProgressList[0];
+          const chapTitle = getChapterById(firstProg.chapterId)?.title ?? firstProg.chapterId;
+          showToast(
+            `Checked off & revised ${chapTitle} (R${firstProg.revisionCount ?? 1})`,
+            'success'
+          );
+          const alreadyHasCoverage =
+            (chapterProgressRef.current[firstProg.chapterId]?.coveragePercent ?? 0) > 0;
+          if (!alreadyHasCoverage && isLearningCategoryName(finalCreatedLog.category)) {
+            void autoTagLogAndEvaluate(finalCreatedLog, result.updatedTask.id);
+          }
+        } else {
+          showToast('Checked off & added to Today’s log', 'success');
+          if (isLearningCategoryName(finalCreatedLog.category)) {
+            void autoTagLogAndEvaluate(finalCreatedLog, result.updatedTask.id);
+          }
         }
       } else if (result.updatedTask.chapterId && isLearningCategoryName(result.updatedTask.category)) {
         scheduleChapterEvaluation(result.updatedTask.chapterId, 500);
@@ -1982,6 +2297,8 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           category: 'Learning',
           subjectId: chapter?.subjectId ?? targetItem.subjectId,
           chapterId: chapter?.id ?? targetItem.chapterId,
+          isRevision: true,
+          revisionConfidence: confidence,
           source: 'manual',
           linkedTaskId: null,
           createdAt: now,
@@ -2218,6 +2535,8 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           category: 'Learning',
           subjectId: chapter.subjectId,
           chapterId: chapter.id,
+          isRevision: true,
+          revisionConfidence: confidence,
           source: 'manual',
           linkedTaskId: null,
           createdAt: now,
@@ -2270,6 +2589,283 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [runRemote, showToast]
   );
 
+  // --- Chapter Study Vault Actions ---
+  const addVaultFileResource = useCallback(
+    async (input: NewVaultFileInput): Promise<VaultResource> => {
+      const { file } = input;
+      const lowerName = (file.name || '').toLowerCase();
+      const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
+      const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(lowerName);
+
+      if (!isPdf && !isImage) {
+        throw new Error('Select an image (PNG/JPG/WebP) or PDF file.');
+      }
+      if (file.size > MAX_VAULT_PDF_BYTES) {
+        throw new Error('File is too large (max 30 MB). Save larger PDFs as a Google Drive cloud link instead.');
+      }
+
+      const chap = getChapterById(input.chapterId);
+      const subjectId = chap?.subjectId ?? input.subjectId;
+      const chapterId = chap?.id ?? input.chapterId;
+      const cleanTitle =
+        input.title.trim() || file.name.replace(/\.[^.]+$/, '').trim() || (isPdf ? 'Chapter PDF' : 'Chapter Note');
+      const cleanNote = input.note?.trim() || undefined;
+      const tag = isValidVaultResourceTag(input.tag) ? input.tag : 'short_notes';
+      const now = Date.now();
+      const id = createId('vault');
+
+      let blobToStore: Blob = file;
+      let mimeType = file.type || (isPdf ? 'application/pdf' : 'image/jpeg');
+      let sizeBytes = file.size;
+      let inlineDataUrl: string | null = null;
+      let syncState: VaultResource['syncState'] = 'local_only';
+
+      if (isImage) {
+        const prepared = await prepareVaultImageFile(file);
+        blobToStore = prepared.blob;
+        mimeType = prepared.mimeType;
+        sizeBytes = prepared.sizeBytes;
+        if (sizeBytes <= MAX_CLOUD_INLINE_BYTES) {
+          inlineDataUrl = prepared.dataUrl;
+          syncState = 'cloud';
+        } else {
+          inlineDataUrl = null;
+          syncState = 'local_only';
+        }
+      } else {
+        // PDF: always store raw blob in IndexedDB; inline-sync to Firestore if <= 450 KB
+        blobToStore = file;
+        mimeType = 'application/pdf';
+        sizeBytes = file.size;
+        if (file.size <= MAX_CLOUD_INLINE_BYTES) {
+          inlineDataUrl = await blobToDataUrl(file);
+          syncState = 'cloud';
+        } else {
+          inlineDataUrl = null;
+          syncState = 'local_only';
+        }
+      }
+
+      await saveVaultBlobLocal(id, blobToStore);
+      setLocalVaultBlobIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+
+      const resource: VaultResource = {
+        id,
+        subjectId,
+        chapterId,
+        title: cleanTitle,
+        resourceType: isPdf ? 'pdf' : 'image',
+        tag,
+        ...(cleanNote ? { note: cleanNote } : {}),
+        fileName: file.name || undefined,
+        mimeType,
+        sizeBytes,
+        inlineDataUrl,
+        syncState,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      setVaultResources((prev) => sortVaultResourcesForDisplay([resource, ...prev]));
+      runRemote((db, uid) => upsertVaultResourceRemote(db, uid, resource));
+      showToast(
+        syncState === 'cloud'
+          ? `Saved "${cleanTitle}" to Vault (syncs across devices)`
+          : `Saved "${cleanTitle}" offline on this device`,
+        'success'
+      );
+      return resource;
+    },
+    [runRemote, showToast]
+  );
+
+  const addVaultLinkResource = useCallback(
+    (input: NewVaultLinkInput): VaultResource => {
+      const normalizedUrl = normalizeVaultExternalUrl(input.externalUrl);
+      const chap = getChapterById(input.chapterId);
+      const subjectId = chap?.subjectId ?? input.subjectId;
+      const chapterId = chap?.id ?? input.chapterId;
+      const cleanTitle = input.title.trim() || new URL(normalizedUrl).hostname;
+      const cleanNote = input.note?.trim() || undefined;
+      const tag = isValidVaultResourceTag(input.tag) ? input.tag : 'short_notes';
+      const now = Date.now();
+
+      const resource: VaultResource = {
+        id: createId('vault'),
+        subjectId,
+        chapterId,
+        title: cleanTitle,
+        resourceType: 'link',
+        tag,
+        ...(cleanNote ? { note: cleanNote } : {}),
+        externalUrl: normalizedUrl,
+        inlineDataUrl: null,
+        syncState: 'cloud',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      setVaultResources((prev) => sortVaultResourcesForDisplay([resource, ...prev]));
+      runRemote((db, uid) => upsertVaultResourceRemote(db, uid, resource));
+      showToast(`Saved link "${cleanTitle}" to Vault`, 'success');
+      return resource;
+    },
+    [runRemote, showToast]
+  );
+
+  const reattachVaultFile = useCallback(
+    async (resourceId: string, file: File): Promise<void> => {
+      const existing = vaultResourcesRef.current.find((r) => r.id === resourceId);
+      if (!existing) throw new Error('Vault item not found.');
+      if (file.size > MAX_VAULT_PDF_BYTES) {
+        throw new Error('File exceeds the 30 MB offline storage cap.');
+      }
+
+      let blobToStore: Blob = file;
+      let mimeType = file.type || existing.mimeType || 'application/pdf';
+      let sizeBytes = file.size;
+      let inlineDataUrl: string | null = existing.inlineDataUrl ?? null;
+      let syncState: VaultResource['syncState'] = existing.syncState;
+
+      if (existing.resourceType === 'image') {
+        const prepared = await prepareVaultImageFile(file);
+        blobToStore = prepared.blob;
+        mimeType = prepared.mimeType;
+        sizeBytes = prepared.sizeBytes;
+        if (sizeBytes <= MAX_CLOUD_INLINE_BYTES) {
+          inlineDataUrl = prepared.dataUrl;
+          syncState = 'cloud';
+        }
+      } else if (file.size <= MAX_CLOUD_INLINE_BYTES) {
+        inlineDataUrl = await blobToDataUrl(file);
+        syncState = 'cloud';
+      } else {
+        inlineDataUrl = null;
+        syncState = 'local_only';
+      }
+
+      await saveVaultBlobLocal(resourceId, blobToStore);
+      setLocalVaultBlobIds((prev) => (prev.includes(resourceId) ? prev : [...prev, resourceId]));
+
+      const updated: VaultResource = {
+        ...existing,
+        fileName: file.name || existing.fileName,
+        mimeType,
+        sizeBytes,
+        inlineDataUrl,
+        syncState,
+        updatedAt: Date.now(),
+      };
+
+      setVaultResources((prev) =>
+        sortVaultResourcesForDisplay(prev.map((r) => (r.id === resourceId ? updated : r)))
+      );
+      runRemote((db, uid) => upsertVaultResourceRemote(db, uid, updated));
+      showToast(`Attached file to "${updated.title}"`, 'success');
+    },
+    [runRemote, showToast]
+  );
+
+  const updateVaultResource = useCallback(
+    (
+      resourceId: string,
+      patch: Partial<
+        Pick<VaultResource, 'title' | 'tag' | 'note' | 'subjectId' | 'chapterId' | 'externalUrl'>
+      >
+    ) => {
+      const existing = vaultResourcesRef.current.find((r) => r.id === resourceId);
+      if (!existing) return;
+
+      const chap = patch.chapterId ? getChapterById(patch.chapterId) : undefined;
+      const nextNote =
+        patch.note !== undefined ? patch.note.trim() || undefined : existing.note;
+      const nextUrl =
+        existing.resourceType === 'link' && patch.externalUrl !== undefined
+          ? normalizeVaultExternalUrl(patch.externalUrl)
+          : existing.externalUrl;
+
+      const updated: VaultResource = {
+        ...existing,
+        subjectId: chap?.subjectId ?? patch.subjectId ?? existing.subjectId,
+        chapterId: chap?.id ?? patch.chapterId ?? existing.chapterId,
+        title: patch.title !== undefined ? patch.title.trim() || existing.title : existing.title,
+        tag:
+          patch.tag !== undefined && isValidVaultResourceTag(patch.tag)
+            ? patch.tag
+            : existing.tag,
+        ...(nextNote ? { note: nextNote } : { note: undefined }),
+        ...(nextUrl ? { externalUrl: nextUrl } : {}),
+        updatedAt: Date.now(),
+      };
+
+      setVaultResources((prev) =>
+        sortVaultResourcesForDisplay(prev.map((r) => (r.id === resourceId ? updated : r)))
+      );
+      runRemote((db, uid) => upsertVaultResourceRemote(db, uid, updated));
+    },
+    [runRemote]
+  );
+
+  const deleteVaultResource = useCallback(
+    (resourceId: string) => {
+      setVaultResources((prev) => prev.filter((r) => r.id !== resourceId));
+      setLocalVaultBlobIds((prev) => prev.filter((id) => id !== resourceId));
+      void deleteVaultBlobLocal(resourceId);
+      runRemote((db, uid) => deleteVaultResourceRemote(db, uid, resourceId));
+    },
+    [runRemote]
+  );
+
+  const resolveVaultResourceBlobUrl = useCallback(
+    async (resourceId: string): Promise<ResolvedVaultBlobUrl | null> => {
+      const resource = vaultResourcesRef.current.find((r) => r.id === resourceId);
+      if (!resource || resource.resourceType === 'link') return null;
+
+      const localBlob = await loadVaultBlobLocal(resourceId);
+      if (localBlob) {
+        const mimeType = localBlob.type || resource.mimeType || (resource.resourceType === 'pdf' ? 'application/pdf' : 'image/jpeg');
+        if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          return {
+            url: URL.createObjectURL(localBlob),
+            mimeType,
+            isObjectUrl: true,
+          };
+        }
+        const dataUrl = await blobToDataUrl(localBlob);
+        return {
+          url: dataUrl,
+          mimeType,
+          isObjectUrl: false,
+        };
+      }
+
+      if (resource.inlineDataUrl) {
+        try {
+          const blob = dataUrlToBlob(resource.inlineDataUrl);
+          void saveVaultBlobLocal(resourceId, blob);
+          setLocalVaultBlobIds((prev) => (prev.includes(resourceId) ? prev : [...prev, resourceId]));
+          if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+            return {
+              url: URL.createObjectURL(blob),
+              mimeType: blob.type || resource.mimeType || 'application/octet-stream',
+              isObjectUrl: true,
+            };
+          }
+        } catch {
+          // Fall through to inline data URL directly
+        }
+        return {
+          url: resource.inlineDataUrl,
+          mimeType: resource.mimeType || (resource.resourceType === 'pdf' ? 'application/pdf' : 'image/jpeg'),
+          isObjectUrl: false,
+        };
+      }
+
+      return null;
+    },
+    []
+  );
+
   // --- Gemini Brain Dump ---
   const processBrainDump = useCallback(
     async (
@@ -2281,6 +2877,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       suggestionsCount: number;
       doubtsCount: number;
       mistakesCount: number;
+      revisedChaptersCount: number;
     }> => {
       setIsProcessingDump(true);
       try {
@@ -2302,19 +2899,31 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
         const now = Date.now();
         const rawDumpId = createId('dump');
-        const createdLogs: LogEntry[] = analysis.completedActivities.map((item, idx) => ({
-          id: createId('log'),
-          dateKey,
-          title: item.title,
-          category: item.category,
-          ...(item.subjectId ? { subjectId: item.subjectId } : {}),
-          ...(item.chapterId ? { chapterId: item.chapterId } : {}),
-          source: 'brain_dump',
-          linkedTaskId: item.matchedOpenTaskId,
-          rawDumpId,
-          createdAt: now + idx,
-          updatedAt: now + idx,
-        }));
+        const createdLogs: LogEntry[] = analysis.completedActivities.map((item, idx) => {
+          const isRevision =
+            item.isRevision === true &&
+            Boolean(item.chapterId) &&
+            isLearningCategoryName(item.category);
+          return {
+            id: createId('log'),
+            dateKey,
+            title: item.title,
+            category: item.category,
+            ...(item.subjectId ? { subjectId: item.subjectId } : {}),
+            ...(item.chapterId ? { chapterId: item.chapterId } : {}),
+            ...(isRevision
+              ? {
+                  isRevision: true,
+                  revisionConfidence: item.revisionConfidence ?? 'okay',
+                }
+              : {}),
+            source: 'brain_dump',
+            linkedTaskId: item.matchedOpenTaskId,
+            rawDumpId,
+            createdAt: now + idx,
+            updatedAt: now + idx,
+          };
+        });
 
         const createdDoubts: DoubtItem[] = (analysis.doubts ?? []).map((d, idx) => ({
           id: createId('doubt'),
@@ -2347,6 +2956,81 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           updatedAt: now + idx,
         }));
 
+        // Part A: Auto-update spaced-repetition state & matching DailyRevisionPlan checklist items
+        const revisedChapterConfidence = new Map<string, RevisionConfidence>();
+        const nonRevisionLearningChapterIds = new Set<string>();
+        for (const entry of createdLogs) {
+          if (!entry.chapterId || !isLearningCategoryName(entry.category)) continue;
+          if (entry.isRevision === true) {
+            const conf = entry.revisionConfidence ?? 'okay';
+            const prevConf = revisedChapterConfidence.get(entry.chapterId);
+            revisedChapterConfidence.set(
+              entry.chapterId,
+              prevConf ? pickCautiousConfidence(prevConf, conf) : conf
+            );
+          } else {
+            nonRevisionLearningChapterIds.add(entry.chapterId);
+          }
+        }
+
+        const priorCoverageByChapter = new Map<string, number>();
+        const updatedProgressList: ChapterStudyState[] = [];
+        const allMistakesSnapshot =
+          createdMistakes.length > 0 ? [...createdMistakes, ...mistakesRef.current] : mistakesRef.current;
+        const allDoubtsSnapshot =
+          createdDoubts.length > 0 ? [...createdDoubts, ...doubtsRef.current] : doubtsRef.current;
+
+        for (const [chapId, conf] of revisedChapterConfidence.entries()) {
+          const existingProgress = chapterProgressRef.current[chapId];
+          priorCoverageByChapter.set(chapId, existingProgress?.coveragePercent ?? 0);
+          const chapter = getChapterById(chapId);
+          const volatility = chapter
+            ? computeChapterVolatilityProfile({
+                chapter,
+                progress: existingProgress,
+                mistakes: allMistakesSnapshot,
+                doubts: allDoubtsSnapshot,
+              })
+            : null;
+          const nextProg = recordChapterRevisionLogic({
+            chapterId: chapId,
+            existing: existingProgress,
+            volatilityLevel: volatility?.level,
+            confidence: conf,
+            todayKey: dateKey,
+            now,
+          });
+          updatedProgressList.push(nextProg);
+        }
+
+        let updatedRevisionPlan: DailyRevisionPlan | null = null;
+        const existingPlanForDate = revisionPlansRef.current[dateKey];
+        if (existingPlanForDate && revisedChapterConfidence.size > 0) {
+          let planChanged = false;
+          const nextItems = existingPlanForDate.items.map((item) => {
+            const conf = revisedChapterConfidence.get(item.chapterId);
+            const isSnoozed = Boolean(item.snoozedUntilDateKey && item.snoozedUntilDateKey > dateKey);
+            if (conf && !item.completed && !isSnoozed) {
+              planChanged = true;
+              return {
+                ...item,
+                completed: true,
+                completedAt: now,
+                confidence: conf,
+                snoozedUntilDateKey: null,
+              };
+            }
+            return item;
+          });
+          if (planChanged) {
+            updatedRevisionPlan = {
+              ...existingPlanForDate,
+              items: nextItems,
+              updatedAt: now,
+            };
+          }
+        }
+
         if (createdLogs.length > 0) {
           setLogs((prev) => sortLogsForDisplay([...createdLogs, ...prev]));
         }
@@ -2356,24 +3040,48 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (createdMistakes.length > 0) {
           setMistakes((prev) => sortMistakesForDisplay([...createdMistakes, ...prev]));
         }
-        if (createdLogs.length > 0 || createdDoubts.length > 0 || createdMistakes.length > 0) {
+        if (updatedProgressList.length > 0) {
+          setChapterProgress((prev) => {
+            const next = { ...prev };
+            for (const prog of updatedProgressList) next[prog.chapterId] = prog;
+            return next;
+          });
+        }
+        if (updatedRevisionPlan) {
+          setRevisionPlans((prev) => ({ ...prev, [dateKey]: updatedRevisionPlan! }));
+        }
+
+        if (
+          createdLogs.length > 0 ||
+          createdDoubts.length > 0 ||
+          createdMistakes.length > 0 ||
+          updatedProgressList.length > 0 ||
+          updatedRevisionPlan
+        ) {
           runRemote((db, uid) =>
             syncBatchToRemote(db, uid, {
               upsertLogs: createdLogs.length > 0 ? createdLogs : undefined,
               upsertDoubts: createdDoubts.length > 0 ? createdDoubts : undefined,
               upsertMistakes: createdMistakes.length > 0 ? createdMistakes : undefined,
+              upsertChapterProgress:
+                updatedProgressList.length > 0 ? updatedProgressList : undefined,
+              upsertRevisionPlans: updatedRevisionPlan ? [updatedRevisionPlan] : undefined,
             })
           );
         }
 
-        // Trigger background holistic chapter coverage refresh for any newly logged Learning chapters
-        const touchedChapterIds = new Set<string>();
-        for (const entry of createdLogs) {
-          if (entry.chapterId && isLearningCategoryName(entry.category)) {
-            touchedChapterIds.add(entry.chapterId);
+        // Trigger background holistic chapter coverage refresh for Learning chapters,
+        // skipping chapters that were ONLY revised in this dump and already have coveragePercent > 0
+        const chaptersToEvaluate = new Set<string>();
+        for (const chapId of nonRevisionLearningChapterIds) {
+          chaptersToEvaluate.add(chapId);
+        }
+        for (const chapId of revisedChapterConfidence.keys()) {
+          if ((priorCoverageByChapter.get(chapId) ?? 0) === 0) {
+            chaptersToEvaluate.add(chapId);
           }
         }
-        touchedChapterIds.forEach((chapId) => {
+        chaptersToEvaluate.forEach((chapId) => {
           scheduleChapterEvaluation(chapId, 400);
         });
 
@@ -2416,6 +3124,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           });
         }
 
+        const revisedChaptersCount = revisedChapterConfidence.size;
         const toastParts: string[] = [];
         if (createdLogs.length > 0) {
           toastParts.push(
@@ -2446,7 +3155,13 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             createdLogs.length === 0 && (createdMistakes.length > 0 || createdDoubts.length > 0)
               ? ' to Study'
               : '';
-          showToast(`${joined}${suffix}`, 'success');
+          const revisionSuffix =
+            revisedChaptersCount > 0
+              ? ` · Revised ${revisedChaptersCount} ${
+                  revisedChaptersCount === 1 ? 'chapter' : 'chapters'
+                }`
+              : '';
+          showToast(`${joined}${suffix}${revisionSuffix}`, 'success');
         } else if (suggestionsCount > 0) {
           showToast('Detected follow-up tasks to review', 'info');
         } else {
@@ -2463,6 +3178,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           suggestionsCount,
           doubtsCount: createdDoubts.length,
           mistakesCount: createdMistakes.length,
+          revisedChaptersCount,
         };
       } finally {
         setIsProcessingDump(false);
@@ -2698,10 +3414,27 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ...(payload.revisionPlans ?? {}),
       };
 
+      const mergedVaultMap = new Map<string, VaultResource>();
+      for (const v of vaultResourcesRef.current) mergedVaultMap.set(v.id, v);
+      const cachedImportedVaultIds: string[] = [];
+      for (const v of payload.vaultResources ?? []) {
+        mergedVaultMap.set(v.id, v);
+        if (v.inlineDataUrl && v.resourceType !== 'link') {
+          try {
+            const blob = dataUrlToBlob(v.inlineDataUrl);
+            void saveVaultBlobLocal(v.id, blob);
+            cachedImportedVaultIds.push(v.id);
+          } catch {
+            // Ignore malformed inline data URL
+          }
+        }
+      }
+
       const nextTasks = sortTasksForDisplay(Array.from(mergedTasksMap.values()));
       const nextLogs = sortLogsForDisplay(Array.from(mergedLogsMap.values()));
       const nextDoubts = sortDoubtsForDisplay(Array.from(mergedDoubtsMap.values()));
       const nextMistakes = sortMistakesForDisplay(Array.from(mergedMistakesMap.values()));
+      const nextVaultResources = sortVaultResourcesForDisplay(Array.from(mergedVaultMap.values()));
       const nextPrefs: UserPreferences = {
         ...prefsRef.current,
         categories: payload.categories.length > 0 ? payload.categories : prefsRef.current.categories,
@@ -2717,12 +3450,17 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setDoubts(nextDoubts);
       setMistakes(nextMistakes);
       setRevisionPlans(mergedRevisionPlans);
+      setVaultResources(nextVaultResources);
+      if (cachedImportedVaultIds.length > 0) {
+        setLocalVaultBlobIds((prev) => Array.from(new Set([...prev, ...cachedImportedVaultIds])));
+      }
       setPreferences(nextPrefs);
 
       const importedProgressList = Object.values(payload.chapterProgress ?? {});
       const importedDoubtsList = payload.doubts ?? [];
       const importedMistakesList = payload.mistakes ?? [];
       const importedRevisionPlansList = Object.values(payload.revisionPlans ?? {});
+      const importedVaultList = payload.vaultResources ?? [];
 
       runRemote((db, uid) =>
         syncBatchToRemote(db, uid, {
@@ -2733,6 +3471,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           upsertMistakes: importedMistakesList.length > 0 ? importedMistakesList : undefined,
           upsertRevisionPlans:
             importedRevisionPlansList.length > 0 ? importedRevisionPlansList : undefined,
+          upsertVaultResources: importedVaultList.length > 0 ? importedVaultList : undefined,
           preferences: nextPrefs,
         })
       );
@@ -2743,6 +3482,8 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         extraSummary.push(`${importedMistakesList.length} mistakes`);
       if (importedRevisionPlansList.length > 0)
         extraSummary.push(`${importedRevisionPlansList.length} revision plans`);
+      if (importedVaultList.length > 0)
+        extraSummary.push(`${importedVaultList.length} vault items`);
 
       showToast(
         `Imported ${payload.tasks.length} tasks, ${payload.logs.length} logs${
@@ -2836,6 +3577,8 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       doubts,
       mistakes,
       revisionPlans,
+      vaultResources,
+      localVaultBlobIds,
       isGeneratingRevisionPlan,
       evaluatingChapterIds,
       summarizingChapterKeys,
@@ -2879,6 +3622,12 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       sendRevisionItemToPlan,
       logManualChapterRevision,
       setChapterRevisionEnrolled,
+      addVaultFileResource,
+      addVaultLinkResource,
+      reattachVaultFile,
+      updateVaultResource,
+      deleteVaultResource,
+      resolveVaultResourceBlobUrl,
       acceptSuggestedTask,
       dismissSuggestedTask,
       acceptMatchedTask,
@@ -2918,6 +3667,8 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       doubts,
       mistakes,
       revisionPlans,
+      vaultResources,
+      localVaultBlobIds,
       isGeneratingRevisionPlan,
       evaluatingChapterIds,
       summarizingChapterKeys,
@@ -2961,6 +3712,12 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       sendRevisionItemToPlan,
       logManualChapterRevision,
       setChapterRevisionEnrolled,
+      addVaultFileResource,
+      addVaultLinkResource,
+      reattachVaultFile,
+      updateVaultResource,
+      deleteVaultResource,
+      resolveVaultResourceBlobUrl,
       acceptSuggestedTask,
       dismissSuggestedTask,
       acceptMatchedTask,

@@ -1960,6 +1960,127 @@ button {
   background: var(--accent-coral);
 }
 
+/* Inline Revised Badge (Today & History) */
+.revised-badge-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-green-soft);
+  border: 1px solid rgba(48, 209, 88, 0.28);
+  color: var(--accent-green);
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Chapter-Wise Study Vault */
+.vault-item-row {
+  width: 100%;
+  text-align: left;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 13px;
+}
+
+.vault-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 1px solid var(--border-subtle);
+  background: #111113;
+  flex-shrink: 0;
+}
+
+.vault-type-badge {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid var(--border-hairline);
+}
+
+.vault-type-badge--pdf {
+  background: var(--accent-coral-soft);
+  color: var(--accent-coral);
+  border-color: rgba(255, 69, 58, 0.24);
+}
+
+.vault-type-badge--image {
+  background: var(--accent-blue-soft);
+  color: var(--accent-blue);
+  border-color: rgba(10, 132, 255, 0.24);
+}
+
+.vault-type-badge--link {
+  background: var(--accent-teal-soft);
+  color: var(--accent-teal);
+  border-color: rgba(100, 210, 255, 0.24);
+}
+
+.vault-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 620;
+  white-space: nowrap;
+}
+
+.vault-sync-pill--cloud {
+  background: var(--accent-blue-soft);
+  color: #7cc0ff;
+}
+
+.vault-sync-pill--local {
+  background: var(--accent-slate-soft);
+  color: var(--text-secondary);
+}
+
+.vault-nav-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated-2);
+  border: 1px solid var(--border-hairline);
+}
+
+.vault-viewer-frame {
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background: #0d0d0f;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.vault-viewer-image {
+  width: 100%;
+  max-height: 48dvh;
+  object-fit: contain;
+  display: block;
+}
+
+.vault-viewer-pdf {
+  width: 100%;
+  height: 46dvh;
+  min-height: 260px;
+  border: none;
+  background: #141416;
+  display: block;
+}
+
 /* Desktop framing refinement */
 @media (min-width: 560px) {
   .app-shell {

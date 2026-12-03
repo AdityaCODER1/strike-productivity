@@ -59,6 +59,7 @@ export const SettingsView: React.FC = () => {
     doubts,
     mistakes,
     revisionPlans,
+    vaultResources,
     studySettings,
     preferences,
     updatePreferences,
@@ -258,6 +259,7 @@ export const SettingsView: React.FC = () => {
       mistakes,
       studySettings,
       revisionPlans,
+      vaultResources,
     });
     triggerFileDownload(`strike-export-${toDateKey()}.md`, md, 'text/markdown;charset=utf-8');
     showToast('Exported Markdown journal', 'success');
@@ -270,6 +272,7 @@ export const SettingsView: React.FC = () => {
       mistakes,
       studySettings,
       revisionPlans,
+      vaultResources,
     });
     triggerFileDownload(`strike-backup-${toDateKey()}.json`, json, 'application/json');
     showToast('Exported JSON backup', 'success');

@@ -44,8 +44,24 @@ function readFileAsDataUrl(file: File): Promise<string> {
 function loadImageElement(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Selected file could not be decoded as an image.'));
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('Image decoding timed out.'));
+    }, 3000);
+    img.onload = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(img);
+    };
+    img.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error('Selected file could not be decoded as an image.'));
+    };
     img.src = src;
   });
 }
@@ -170,7 +186,112 @@ export async function prepareImageForVisionAndStorage(file: File): Promise<Prepa
   }
 }
 
+export const MAX_CLOUD_INLINE_BYTES = 450 * 1024; // 450 KB (safely under Firestore 1 MiB cap)
+export const MAX_VAULT_PDF_BYTES = 30 * 1024 * 1024; // 30 MB local offline PDF cap
+
+export interface PreparedVaultImage {
+  blob: Blob;
+  dataUrl: string;
+  sizeBytes: number;
+  mimeType: string;
+}
+
+function decodeBase64ToBlob(dataUrl: string, fallbackMime: string): Blob {
+  const { mimeType, base64 } = splitDataUrl(dataUrl);
+  try {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mimeType || fallbackMime });
+  } catch {
+    return new Blob([], { type: fallbackMime });
+  }
+}
+
+/**
+ * Prepares a user-uploaded Vault image (NCERT tables, chemical trends, volatile notes)
+ * targeting max dimension 1800px and <= 450 KB so dense text stays crisp while syncing
+ * cleanly across devices via Firestore.
+ */
+export async function prepareVaultImageFile(file: File): Promise<PreparedVaultImage> {
+  const rawDataUrl = await readFileAsDataUrl(file);
+
+  let img: HTMLImageElement | null = null;
+  try {
+    img = await loadImageElement(rawDataUrl);
+  } catch {
+    img = null;
+  }
+
+  if (!img) {
+    const { mimeType } = splitDataUrl(rawDataUrl);
+    const sizeBytes = file.size || estimateDataUrlBytes(rawDataUrl);
+    return {
+      blob: file,
+      dataUrl: rawDataUrl,
+      sizeBytes,
+      mimeType: file.type || mimeType || 'image/jpeg',
+    };
+  }
+
+  try {
+    const dimensionSteps = [1800, 1500, 1280, 1024];
+    const qualitySteps = [0.86, 0.78, 0.68, 0.56];
+
+    let bestEncoded = encodeCanvasPreferWebp(
+      renderResizedCanvas(img, dimensionSteps[0]),
+      qualitySteps[0]
+    );
+    let bestBytes = estimateDataUrlBytes(bestEncoded.dataUrl);
+
+    if (bestBytes > MAX_CLOUD_INLINE_BYTES) {
+      outer: for (const maxDim of dimensionSteps) {
+        const canvas = renderResizedCanvas(img, maxDim);
+        for (const quality of qualitySteps) {
+          const candidate = encodeCanvasPreferWebp(canvas, quality);
+          const bytes = estimateDataUrlBytes(candidate.dataUrl);
+          if (bytes < bestBytes) {
+            bestEncoded = candidate;
+            bestBytes = bytes;
+          }
+          if (bytes <= MAX_CLOUD_INLINE_BYTES) {
+            bestEncoded = candidate;
+            bestBytes = bytes;
+            break outer;
+          }
+        }
+      }
+    }
+
+    const blob = decodeBase64ToBlob(bestEncoded.dataUrl, bestEncoded.mimeType);
+    return {
+      blob,
+      dataUrl: bestEncoded.dataUrl,
+      sizeBytes: blob.size || bestBytes,
+      mimeType: bestEncoded.mimeType,
+    };
+  } catch {
+    const { mimeType } = splitDataUrl(rawDataUrl);
+    const sizeBytes = file.size || estimateDataUrlBytes(rawDataUrl);
+    return {
+      blob: file,
+      dataUrl: rawDataUrl,
+      sizeBytes,
+      mimeType: file.type || mimeType || 'image/jpeg',
+    };
+  }
+}
+
 export function formatBytesCompact(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   return `${Math.round(bytes / 1024)} KB`;
+}
+
+export function formatVaultFileSize(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }

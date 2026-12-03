@@ -627,4 +627,286 @@ describe('Study Hub, NCERT Chapters, PYQs & Doubts end-to-end flows', () => {
       expect(screen.getByText(/0\/1 done/i)).toBeInTheDocument();
     });
   });
+
+  it('auto-detects Brain Dump revisions, updates R1 + Shaky (+2d), auto-completes Today checklist without extra coverage AI call, and renders Revised pill', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      // 1st call: Generate Today's revision checklist
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      coachNote: 'Drill Ray Optics sign rules today.',
+                      items: [
+                        {
+                          subjectId: 'physics',
+                          chapterId: 'phy-12-ray-optics',
+                          title: 'Mirror & Lens Sign Drill',
+                          directive: 'Review mirror & lens sign rules and prism deviation.',
+                          mode: 'formula_recall',
+                          estimatedMinutes: 15,
+                          reasonTag: 'High Volatility',
+                          priority: 'high',
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      } as unknown as Response)
+      // 2nd call: Today Brain Dump returning isRevision: true, revisionConfidence: 'shaky'
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      completedActivities: [
+                        {
+                          title: 'Revised Ray Optics sign conventions, felt shaky on prism',
+                          category: 'Learning',
+                          matchedOpenTaskId: null,
+                          subjectId: 'physics',
+                          chapterId: 'phy-12-ray-optics',
+                          isRevision: true,
+                          revisionConfidence: 'shaky',
+                        },
+                      ],
+                      unfinishedTasks: [],
+                      doubts: [],
+                      mistakes: [],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      } as unknown as Response);
+
+    render(<App />);
+
+    // 1. Configure Gemini API key
+    clickTab('Settings');
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'AIzaPhase2Key' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Gemini Settings/i }));
+
+    // 2. Give Ray Optics 50% coverage so it is enrolled & already has coveragePercent > 0
+    clickTab('Study');
+    fireEvent.click(screen.getByText('Ray Optics and Optical Instruments'));
+    const detailSheet = screen.getByRole('dialog');
+    fireEvent.click(within(detailSheet).getByRole('button', { name: /Manual override percentage/i }));
+    fireEvent.change(within(detailSheet).getByLabelText(/Manual chapter coverage percentage/i), {
+      target: { value: '50' },
+    });
+    fireEvent.click(within(detailSheet).getByRole('button', { name: /Close chapter details/i }));
+
+    // 3. Generate Today's revision checklist containing Ray Optics
+    fireEvent.click(screen.getByRole('tab', { name: /^Revise$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Generate Checklist/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Mirror & Lens Sign Drill')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/0\/1 done/i)).toBeInTheDocument();
+
+    // 4. Go to Today and brain dump the revision
+    clickTab('Today');
+    fireEvent.change(screen.getByPlaceholderText(/Dump what you got done today/i), {
+      target: { value: 'Revised Ray Optics sign conventions, felt shaky on prism' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Log with Gemini/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Revised Ray Optics sign conventions, felt shaky on prism')
+      ).toBeInTheDocument();
+    });
+
+    // Revised pill is shown on Today log row
+    expect(screen.getByText('Revised')).toBeInTheDocument();
+
+    // Verify NO extra background coverage AI fetch call was fired (still exactly 2 calls total)
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    // 5. Return to Study -> Revise -> verify Today checklist auto-completed with Shaky confidence
+    clickTab('Study');
+    fireEvent.click(screen.getByRole('tab', { name: /^Revise$/i }));
+    expect(screen.getByText(/1\/1 done/i)).toBeInTheDocument();
+    expect(screen.getByText('Shaky')).toBeInTheDocument();
+
+    // 6. Verify Schedule / Retention reflects R1 with +2d due date
+    fireEvent.click(screen.getByRole('tab', { name: /^Retention$/i }));
+    expect(screen.getByText('Ray Optics and Optical Instruments')).toBeInTheDocument();
+    expect(screen.getByText('R1')).toBeInTheDocument();
+    expect(screen.getByText(/In 2d/i)).toBeInTheDocument();
+  });
+
+  it('syncs Plan task check-off back to Today revision checklist and updates chapter R# automatically', async () => {
+    render(<App />);
+
+    // Enroll Plant Kingdom and generate offline revision plan
+    clickTab('Study');
+    fireEvent.click(screen.getByRole('tab', { name: /Biology/i }));
+    fireEvent.click(screen.getByText('Plant Kingdom'));
+    const sheet = screen.getByRole('dialog');
+    fireEvent.click(within(sheet).getByRole('button', { name: /Manual override percentage/i }));
+    fireEvent.change(within(sheet).getByLabelText(/Manual chapter coverage percentage/i), {
+      target: { value: '50' },
+    });
+    fireEvent.click(within(sheet).getByRole('button', { name: /Close chapter details/i }));
+
+    fireEvent.click(screen.getByRole('tab', { name: /^Revise$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Generate Checklist/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/NCERT facts & examples — Plant Kingdom/i)).toBeInTheDocument();
+    });
+
+    // Send item to Plan
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /Send "NCERT facts & examples — Plant Kingdom" to Plan/i,
+      })
+    );
+
+    // Switch to Plan and check off the task
+    clickTab('Plan');
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /Complete "NCERT facts & examples — Plant Kingdom"/i,
+      })
+    );
+
+    // Confirm Today has exactly 1 log entry with the Revised badge (no duplicate logs)
+    clickTab('Today');
+    expect(screen.getAllByText(/NCERT facts & examples — Plant Kingdom/i)).toHaveLength(1);
+    expect(screen.getByText('Revised')).toBeInTheDocument();
+
+    // Return to Study -> Revise -> confirm checklist item is auto-completed and chapter is R1
+    clickTab('Study');
+    fireEvent.click(screen.getByRole('tab', { name: /^Revise$/i }));
+    expect(screen.getByText(/1\/1 done/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: /^Retention$/i }));
+    expect(screen.getByText('Plant Kingdom')).toBeInTheDocument();
+    expect(screen.getByText('R1')).toBeInTheDocument();
+  });
+
+  it('stores PDFs & cloud links in Chapter Study Vault, shows Vault (N) shortcut on Revise Today rows, and supports viewing, editing, and deleting', async () => {
+    render(<App />);
+
+    // 1. Make Ray Optics eligible and generate offline Today checklist
+    clickTab('Study');
+    fireEvent.click(screen.getByText('Ray Optics and Optical Instruments'));
+    const detailSheet = screen.getByRole('dialog');
+    fireEvent.click(within(detailSheet).getByRole('button', { name: /Manual override percentage/i }));
+    fireEvent.change(within(detailSheet).getByLabelText(/Manual chapter coverage percentage/i), {
+      target: { value: '50' },
+    });
+
+    // Add a PDF directly from ChapterDetailSheet's Chapter Vault section
+    fireEvent.click(within(detailSheet).getByRole('button', { name: /Add PDF \/ Photo/i }));
+
+    const uploadDialog = screen.getByRole('dialog');
+    const pdfFile = new File(['%PDF-1.4 sample formula sheet'], 'ray-optics-formulas.pdf', {
+      type: 'application/pdf',
+    });
+    const fileInput = within(uploadDialog).getByLabelText(/Choose photo or PDF file/i);
+    fireEvent.change(fileInput, { target: { files: [pdfFile] } });
+
+    await waitFor(() => {
+      expect(within(uploadDialog).getByLabelText(/^Title$/i)).toHaveValue('ray optics formulas');
+    });
+    fireEvent.change(within(uploadDialog).getByLabelText(/^Title$/i), {
+      target: { value: 'Ray Optics Formula Sheet' },
+    });
+    fireEvent.click(within(uploadDialog).getByRole('radio', { name: 'Formulas' }));
+    fireEvent.click(within(uploadDialog).getByRole('button', { name: /Save to Vault/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    // 2. Open Study -> Revise -> Vault and verify chapter grouping & add a Cloud Link
+    fireEvent.click(screen.getByRole('tab', { name: /^Revise$/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Vault \(1\)$/i }));
+    expect(screen.getByText(/1 file across 1 chapter/i)).toBeInTheDocument();
+    expect(screen.getByText(/Ray Optics and Optical Instruments/i)).toBeInTheDocument();
+    expect(screen.getByText('Ray Optics Formula Sheet')).toBeInTheDocument();
+
+    // Add a second item (Cloud Link) under the same chapter using the chapter's Add button
+    fireEvent.click(
+      screen.getByRole('button', { name: /Add Vault item to Ray Optics and Optical Instruments/i })
+    );
+    const linkDialog = screen.getByRole('dialog');
+    fireEvent.click(within(linkDialog).getByRole('tab', { name: /Cloud Link/i }));
+    fireEvent.change(within(linkDialog).getByLabelText(/Link URL/i), {
+      target: { value: 'https://drive.google.com/file/d/ray-optics-notes/view' },
+    });
+    fireEvent.change(within(linkDialog).getByLabelText(/^Title$/i), {
+      target: { value: 'Ray Optics Short Notes Drive' },
+    });
+    fireEvent.click(within(linkDialog).getByRole('button', { name: /Save to Vault/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Ray Optics Short Notes Drive')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/2 files across 1 chapter/i)).toBeInTheDocument();
+
+    // Verify localStorage strips inlineDataUrl binaries
+    const storedVaultRaw = localStorage.getItem('strike.vaultResources.v1');
+    expect(storedVaultRaw).toBeTruthy();
+    expect(storedVaultRaw).not.toContain('data:application/pdf');
+
+    // 3. Switch to Revise -> Today, generate checklist, and verify Vault (2) chip appears & opens viewer
+    fireEvent.click(screen.getByRole('tab', { name: /^Today$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Generate Checklist/i }));
+
+    const vaultShortcut = await screen.findByRole('button', { name: /Open Vault for Ray Optics/i });
+    expect(vaultShortcut).toHaveTextContent('Vault (2)');
+    fireEvent.click(vaultShortcut);
+
+    // 4. Inside VaultViewerSheet: verify sibling navigation (1/2), edit title, and delete
+    const viewer = screen.getByRole('dialog');
+    expect(within(viewer).getByText('1/2')).toBeInTheDocument();
+    fireEvent.click(within(viewer).getByRole('button', { name: /Next chapter item/i }));
+    expect(within(viewer).getByText('2/2')).toBeInTheDocument();
+
+    // Edit active item
+    fireEvent.click(within(viewer).getByRole('button', { name: /Edit Details/i }));
+    const editDialog = screen.getByRole('dialog');
+    fireEvent.change(within(editDialog).getByLabelText(/^Title$/i), {
+      target: { value: 'Ray Optics Master Formula PDF' },
+    });
+    fireEvent.click(within(editDialog).getByRole('button', { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    // Open Vault tab and verify updated title, then open viewer and delete it
+    fireEvent.click(screen.getByRole('tab', { name: /^Vault \(2\)$/i }));
+    expect(screen.getByText('Ray Optics Master Formula PDF')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Ray Optics Master Formula PDF'));
+
+    const viewerToDelete = screen.getByRole('dialog');
+    fireEvent.click(
+      within(viewerToDelete).getByRole('button', { name: /Delete "Ray Optics Master Formula PDF"/i })
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText('Ray Optics Master Formula PDF')).not.toBeInTheDocument();
+    });
+  });
 });

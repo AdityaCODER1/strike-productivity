@@ -580,4 +580,89 @@ describe('gemini service', () => {
     expect(plan.items[1].mode).toBe('active_recall'); // sanitized invalid mode
     expect(plan.items[1].estimatedMinutes).toBe(5); // clamped min
   });
+
+  it('includes nullable isRevision & revisionConfidence in Brain Dump schema and preserves them only on Learning PCB activities', () => {
+    const schema = buildBrainDumpResponseSchema(['Work', 'Learning', 'Doubts']);
+    const completedProps = schema.properties.completedActivities.items.properties;
+    expect(completedProps.isRevision).toMatchObject({ type: 'BOOLEAN', nullable: true });
+    expect(completedProps.revisionConfidence).toMatchObject({
+      type: 'STRING',
+      nullable: true,
+      enum: ['shaky', 'okay', 'solid'],
+    });
+
+    const prompt = buildBrainDumpPrompt(
+      'Revised Ray Optics sign conventions, felt shaky on prism',
+      ['Work', 'Learning'],
+      [],
+      '2026-12-02',
+      false,
+      'all'
+    );
+    expect(prompt).toContain('isRevision=true');
+
+    const raw = JSON.stringify({
+      completedActivities: [
+        {
+          title: 'Revised Ray Optics sign conventions',
+          category: 'Learning',
+          matchedOpenTaskId: null,
+          subjectId: 'physics',
+          chapterId: 'phy-12-ray-optics',
+          isRevision: true,
+          revisionConfidence: 'shaky',
+        },
+        {
+          title: 'Reviewed Plant Kingdom algae table',
+          category: 'Learning',
+          matchedOpenTaskId: null,
+          subjectId: 'biology',
+          chapterId: 'bio-11-plant-kingdom',
+          isRevision: true,
+          revisionConfidence: null, // defaults to 'okay'
+        },
+        {
+          title: 'Reviewed quarterly work roadmap',
+          category: 'Work',
+          matchedOpenTaskId: null,
+          subjectId: 'physics',
+          chapterId: 'phy-12-ray-optics',
+          isRevision: true,
+          revisionConfidence: 'solid',
+        },
+        {
+          title: 'Revised general study notes without chapter',
+          category: 'Learning',
+          matchedOpenTaskId: null,
+          subjectId: null,
+          chapterId: null,
+          isRevision: true,
+          revisionConfidence: 'solid',
+        },
+      ],
+      unfinishedTasks: [],
+      doubts: [],
+      mistakes: [],
+    });
+
+    const parsed = parseGeminiBrainDumpPayload(raw, ['Work', 'Learning', 'Doubts'], new Set());
+    expect(parsed.completedActivities[0]).toMatchObject({
+      title: 'Revised Ray Optics sign conventions',
+      chapterId: 'phy-12-ray-optics',
+      isRevision: true,
+      revisionConfidence: 'shaky',
+    });
+    expect(parsed.completedActivities[1]).toMatchObject({
+      title: 'Reviewed Plant Kingdom algae table',
+      chapterId: 'bio-11-plant-kingdom',
+      isRevision: true,
+      revisionConfidence: 'okay',
+    });
+    // Stripped on non-Learning item
+    expect(parsed.completedActivities[2].isRevision).toBeUndefined();
+    expect(parsed.completedActivities[2].revisionConfidence).toBeUndefined();
+    // Stripped when no chapterId resolved
+    expect(parsed.completedActivities[3].isRevision).toBeUndefined();
+    expect(parsed.completedActivities[3].revisionConfidence).toBeUndefined();
+  });
 });

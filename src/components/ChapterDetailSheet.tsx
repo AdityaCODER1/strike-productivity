@@ -6,7 +6,10 @@ import {
   CheckCircle2,
   FileText,
   Flame,
+  FolderOpen,
   HelpCircle,
+  Image as ImageIcon,
+  Link2,
   Loader2,
   Pause,
   Play,
@@ -22,7 +25,11 @@ import {
   getSubjectMeta,
   isLearningCategoryName,
 } from '../data/ncertCatalog';
-import { DEFAULT_REVISION_COVERAGE_THRESHOLD } from '../types/models';
+import {
+  DEFAULT_REVISION_COVERAGE_THRESHOLD,
+  VAULT_RESOURCE_TAG_META,
+  VaultResource,
+} from '../types/models';
 import { useStrike } from '../state/StrikeContext';
 import {
   computeNextRevisionIntervalDays,
@@ -36,6 +43,8 @@ interface ChapterDetailSheetProps {
   onOpenChapterDoubts?: (chapter: NcertChapter) => void;
   onOpenChapterMistakes?: (chapter: NcertChapter) => void;
   onOpenChapterSummary?: (chapter: NcertChapter, scope: 'mistakes' | 'doubts') => void;
+  onOpenVaultViewer?: (resource: VaultResource) => void;
+  onAddVaultItem?: (chapter: NcertChapter) => void;
 }
 
 export const ChapterDetailSheet: React.FC<ChapterDetailSheetProps> = ({
@@ -44,6 +53,8 @@ export const ChapterDetailSheet: React.FC<ChapterDetailSheetProps> = ({
   onOpenChapterDoubts,
   onOpenChapterMistakes,
   onOpenChapterSummary,
+  onOpenVaultViewer,
+  onAddVaultItem,
 }) => {
   const {
     todayKey,
@@ -51,6 +62,7 @@ export const ChapterDetailSheet: React.FC<ChapterDetailSheetProps> = ({
     tasks,
     doubts,
     mistakes,
+    vaultResources,
     chapterProgress,
     studySettings,
     preferences,
@@ -100,6 +112,11 @@ export const ChapterDetailSheet: React.FC<ChapterDetailSheetProps> = ({
     if (!chapter) return 0;
     return mistakes.filter((m) => m.chapterId === chapter.id && m.status === 'active').length;
   }, [chapter, mistakes]);
+
+  const chapterVaultItems = useMemo(() => {
+    if (!chapter) return [];
+    return vaultResources.filter((v) => v.chapterId === chapter.id);
+  }, [chapter, vaultResources]);
 
   const revisionStatus = useMemo(() => {
     if (!chapter) return null;
@@ -514,6 +531,74 @@ export const ChapterDetailSheet: React.FC<ChapterDetailSheetProps> = ({
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {/* Chapter Vault Section */}
+        {(onOpenVaultViewer || onAddVaultItem) && (
+          <div className="stack-sm">
+            <div className="row-between">
+              <span className="ios-group-title row-gap" style={{ gap: 6 }}>
+                <FolderOpen size={13} />
+                Chapter Vault ({chapterVaultItems.length})
+              </span>
+              {onAddVaultItem && (
+                <button
+                  type="button"
+                  className="btn btn--tinted btn--sm btn--pill"
+                  onClick={() => onAddVaultItem(chapter)}
+                >
+                  <Plus size={12} />
+                  Add PDF / Photo
+                </button>
+              )}
+            </div>
+
+            {chapterVaultItems.length > 0 ? (
+              <div className="ios-list" style={{ background: 'var(--bg-elevated-2)' }}>
+                {chapterVaultItems.map((item) => {
+                  const tagMeta = VAULT_RESOURCE_TAG_META[item.tag];
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="ios-row ios-row--flush ios-row-interactive"
+                      style={{ padding: '9px 12px', width: '100%', textAlign: 'left', gap: 10 }}
+                      onClick={() => onOpenVaultViewer?.(item)}
+                    >
+                      {item.resourceType === 'pdf' ? (
+                        <FileText size={15} style={{ color: 'var(--accent-coral)', flexShrink: 0 }} />
+                      ) : item.resourceType === 'image' ? (
+                        <ImageIcon size={15} style={{ color: 'var(--accent-blue)', flexShrink: 0 }} />
+                      ) : (
+                        <Link2 size={15} style={{ color: 'var(--accent-teal)', flexShrink: 0 }} />
+                      )}
+                      <span
+                        style={{
+                          fontSize: 14,
+                          fontWeight: 560,
+                          color: 'var(--text-primary)',
+                          flex: 1,
+                          minWidth: 0,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {item.title}
+                      </span>
+                      <span className={`cat-pill cat-token--${tagMeta.colorToken}`}>
+                        {tagMeta.shortLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="field-hint" style={{ margin: 0 }}>
+                Save trend photos, formula PDFs, or Google Drive links for {chapter.title}.
+              </p>
+            )}
           </div>
         )}
 

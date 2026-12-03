@@ -419,6 +419,7 @@ export const TodayView: React.FC<TodayViewProps> = ({ onOpenSettings }) => {
                     {(entry.chapterId || entry.subjectId) && (
                       <ChapterTagChip chapterId={entry.chapterId} subjectId={entry.subjectId} />
                     )}
+                    {entry.isRevision && <span className="revised-badge-inline">Revised</span>}
                     <span className="log-meta-note">{formatTimeShort(entry.createdAt)}</span>
                     {entry.source === 'task_checkoff' && (
                       <span className="log-meta-note row-gap" style={{ gap: 4 }}>

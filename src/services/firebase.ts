@@ -33,7 +33,9 @@ import {
   MistakeItem,
   TaskItem,
   UserPreferences,
+  VaultResource,
 } from '../types/models';
+import { MAX_CLOUD_INLINE_BYTES, estimateDataUrlBytes } from '../utils/imageCompression';
 
 const LOCAL_FIREBASE_CONFIG_KEY = 'strike.firebaseConfig.v1';
 
@@ -342,8 +344,37 @@ export function subscribeUserRevisionPlans(
   );
 }
 
+export function subscribeUserVaultResources(
+  db: Firestore,
+  uid: string,
+  onData: (resources: VaultResource[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  return onSnapshot(
+    collection(db, 'users', uid, 'vaultResources'),
+    (snap) => {
+      const items = snap.docs.map((d) => d.data() as VaultResource);
+      onData(items);
+    },
+    (err) => onError(err)
+  );
+}
+
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
   return Object.fromEntries(Object.entries(obj).filter(([, value]) => value !== undefined));
+}
+
+function sanitizeVaultResourceForFirestore(resource: VaultResource): Record<string, unknown> {
+  const safeInline =
+    resource.syncState === 'cloud' &&
+    typeof resource.inlineDataUrl === 'string' &&
+    estimateDataUrlBytes(resource.inlineDataUrl) <= MAX_CLOUD_INLINE_BYTES
+      ? resource.inlineDataUrl
+      : null;
+  return stripUndefined({
+    ...resource,
+    inlineDataUrl: resource.resourceType === 'link' ? null : safeInline,
+  });
 }
 
 function sanitizeRevisionPlanForFirestore(plan: DailyRevisionPlan): Record<string, unknown> {
@@ -440,6 +471,25 @@ export async function deleteRevisionPlanRemote(
   await deleteDoc(doc(db, 'users', uid, 'revisionPlans', dateKey));
 }
 
+export async function upsertVaultResourceRemote(
+  db: Firestore,
+  uid: string,
+  resource: VaultResource
+): Promise<void> {
+  await setDoc(
+    doc(db, 'users', uid, 'vaultResources', resource.id),
+    sanitizeVaultResourceForFirestore(resource)
+  );
+}
+
+export async function deleteVaultResourceRemote(
+  db: Firestore,
+  uid: string,
+  resourceId: string
+): Promise<void> {
+  await deleteDoc(doc(db, 'users', uid, 'vaultResources', resourceId));
+}
+
 export async function savePreferencesRemote(
   db: Firestore,
   uid: string,
@@ -465,6 +515,8 @@ export async function syncBatchToRemote(
     upsertMistakes?: MistakeItem[];
     deleteMistakeIds?: string[];
     upsertRevisionPlans?: DailyRevisionPlan[];
+    upsertVaultResources?: VaultResource[];
+    deleteVaultResourceIds?: string[];
     preferences?: UserPreferences;
   }
 ): Promise<void> {
@@ -505,6 +557,15 @@ export async function syncBatchToRemote(
       doc(db, 'users', uid, 'revisionPlans', plan.dateKey),
       sanitizeRevisionPlanForFirestore(plan)
     );
+  }
+  for (const resource of payload.upsertVaultResources ?? []) {
+    batch.set(
+      doc(db, 'users', uid, 'vaultResources', resource.id),
+      sanitizeVaultResourceForFirestore(resource)
+    );
+  }
+  for (const resourceId of payload.deleteVaultResourceIds ?? []) {
+    batch.delete(doc(db, 'users', uid, 'vaultResources', resourceId));
   }
   if (payload.preferences) {
     batch.set(

@@ -181,6 +181,8 @@ export interface LogEntry {
   category: string;
   subjectId?: StudySubjectId;
   chapterId?: string;
+  isRevision?: boolean;
+  revisionConfidence?: RevisionConfidence;
   source: LogEntrySource;
   linkedTaskId: string | null;
   rawDumpId?: string;
@@ -314,6 +316,66 @@ export interface FirebaseWebConfig {
   appId: string;
 }
 
+export type VaultResourceType = 'image' | 'pdf' | 'link';
+export type VaultResourceTag =
+  | 'trends'
+  | 'volatile_facts'
+  | 'formulas'
+  | 'ncert_pdf'
+  | 'short_notes';
+export type VaultSyncState = 'cloud' | 'local_only';
+
+export const VAULT_RESOURCE_TAGS: VaultResourceTag[] = [
+  'trends',
+  'volatile_facts',
+  'formulas',
+  'ncert_pdf',
+  'short_notes',
+];
+
+export const VAULT_RESOURCE_TAG_META: Record<
+  VaultResourceTag,
+  { label: string; shortLabel: string; colorToken: CategoryColorToken }
+> = {
+  trends: { label: 'Trends', shortLabel: 'Trends', colorToken: 'amber' },
+  volatile_facts: { label: 'Volatile Facts', shortLabel: 'Volatile Facts', colorToken: 'coral' },
+  formulas: { label: 'Formulas', shortLabel: 'Formulas', colorToken: 'blue' },
+  ncert_pdf: { label: 'NCERT PDF', shortLabel: 'NCERT PDF', colorToken: 'green' },
+  short_notes: { label: 'Short Notes', shortLabel: 'Short Notes', colorToken: 'teal' },
+};
+
+export function isValidVaultResourceTag(value: unknown): value is VaultResourceTag {
+  return (
+    value === 'trends' ||
+    value === 'volatile_facts' ||
+    value === 'formulas' ||
+    value === 'ncert_pdf' ||
+    value === 'short_notes'
+  );
+}
+
+export function isValidVaultResourceType(value: unknown): value is VaultResourceType {
+  return value === 'image' || value === 'pdf' || value === 'link';
+}
+
+export interface VaultResource {
+  id: string;
+  subjectId: StudySubjectId;
+  chapterId: string;
+  title: string;
+  resourceType: VaultResourceType;
+  tag: VaultResourceTag;
+  note?: string;
+  fileName?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  externalUrl?: string;
+  inlineDataUrl?: string | null;
+  syncState: VaultSyncState;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface StrikeExportPayload {
   version: 1 | 2 | 3 | 4;
   exportedAt: string;
@@ -326,6 +388,7 @@ export interface StrikeExportPayload {
   mistakes?: MistakeItem[];
   studySettings?: StudySettings;
   revisionPlans?: Record<string, DailyRevisionPlan>;
+  vaultResources?: VaultResource[];
 }
 
 export type ActiveTab = 'plan' | 'today' | 'study' | 'history' | 'settings';

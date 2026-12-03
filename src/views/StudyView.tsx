@@ -37,6 +37,7 @@ import {
   MISTAKE_TYPE_META,
   MistakeItem,
   MistakeType,
+  VaultResource,
 } from '../types/models';
 import { ChapterSummaryScope } from '../services/gemini';
 import { useStrike } from '../state/StrikeContext';
@@ -51,6 +52,8 @@ import {
 } from '../components/MistakeComposerSheet';
 import { MistakeDetailSheet } from '../components/MistakeDetailSheet';
 import { RevisionPanel } from '../components/RevisionPanel';
+import { VaultUploadSheet } from '../components/VaultUploadSheet';
+import { VaultViewerSheet } from '../components/VaultViewerSheet';
 
 type StudySubTab = 'chapters' | 'revise' | 'pyqs' | 'doubts' | 'mistakes';
 type ItemsViewMode = 'list' | 'chapters';
@@ -62,6 +65,7 @@ export const StudyView: React.FC = () => {
     chapterProgress,
     doubts,
     mistakes,
+    vaultResources,
     studySettings,
     evaluatingChapterIds,
     updateStudySettings,
@@ -129,6 +133,14 @@ export const StudyView: React.FC = () => {
     scope: ChapterSummaryScope;
   } | null>(null);
 
+  const [activeVaultResourceId, setActiveVaultResourceId] = useState<string | null>(null);
+  const [showVaultUpload, setShowVaultUpload] = useState(false);
+  const [editingVaultResourceId, setEditingVaultResourceId] = useState<string | null>(null);
+  const [vaultUploadDefault, setVaultUploadDefault] = useState<{
+    subjectId: StudySubjectId;
+    chapterId?: string;
+  }>({ subjectId: 'physics' });
+
   const activeChapter = useMemo(
     () => getChapterById(activeChapterId) ?? null,
     [activeChapterId]
@@ -147,6 +159,21 @@ export const StudyView: React.FC = () => {
   const summaryChapter = useMemo(
     () => (summaryTarget ? getChapterById(summaryTarget.chapterId) ?? null : null),
     [summaryTarget]
+  );
+
+  const activeVaultResource = useMemo(
+    () => vaultResources.find((r) => r.id === activeVaultResourceId) ?? null,
+    [vaultResources, activeVaultResourceId]
+  );
+
+  const activeVaultSiblings = useMemo(() => {
+    if (!activeVaultResource) return [];
+    return vaultResources.filter((r) => r.chapterId === activeVaultResource.chapterId);
+  }, [vaultResources, activeVaultResource]);
+
+  const editingVaultResource = useMemo(
+    () => vaultResources.find((r) => r.id === editingVaultResourceId) ?? null,
+    [vaultResources, editingVaultResourceId]
   );
 
   const pyqYears = useMemo(
@@ -479,6 +506,37 @@ export const StudyView: React.FC = () => {
     setSummaryTarget({ chapterId: chapter.id, scope });
   };
 
+  const handleOpenVaultViewer = (resource: VaultResource) => {
+    setActiveChapterId(null);
+    setShowVaultUpload(false);
+    setEditingVaultResourceId(null);
+    setActiveVaultResourceId(resource.id);
+  };
+
+  const handleOpenVaultUpload = (defaults?: {
+    subjectId?: StudySubjectId;
+    chapterId?: string;
+  }) => {
+    setActiveChapterId(null);
+    setActiveVaultResourceId(null);
+    setEditingVaultResourceId(null);
+    setVaultUploadDefault({
+      subjectId: defaults?.subjectId ?? selectedSubject,
+      chapterId: defaults?.chapterId,
+    });
+    setShowVaultUpload(true);
+  };
+
+  const handleEditVaultResource = (resource: VaultResource) => {
+    setActiveVaultResourceId(null);
+    setVaultUploadDefault({
+      subjectId: resource.subjectId,
+      chapterId: resource.chapterId,
+    });
+    setEditingVaultResourceId(resource.id);
+    setShowVaultUpload(true);
+  };
+
   const handleConvertDoubtToMistake = (doubt: DoubtItem) => {
     setActiveDoubtId(null);
     setMistakeComposerDefault({
@@ -657,6 +715,8 @@ export const StudyView: React.FC = () => {
         <RevisionPanel
           onOpenChapterDetail={(chapterId) => setActiveChapterId(chapterId)}
           onOpenChapterSummary={(chapter, scope) => handleOpenChapterSummary(chapter, scope)}
+          onOpenVaultViewer={handleOpenVaultViewer}
+          onOpenVaultUpload={handleOpenVaultUpload}
           onGoToChapters={() => setSubTab('chapters')}
         />
       )}
@@ -1807,6 +1867,10 @@ export const StudyView: React.FC = () => {
         onOpenChapterDoubts={handleOpenChapterDoubts}
         onOpenChapterMistakes={handleOpenChapterMistakes}
         onOpenChapterSummary={handleOpenChapterSummary}
+        onOpenVaultViewer={handleOpenVaultViewer}
+        onAddVaultItem={(chap) =>
+          handleOpenVaultUpload({ subjectId: chap.subjectId, chapterId: chap.id })
+        }
       />
 
       <DoubtComposerSheet
@@ -1858,6 +1922,25 @@ export const StudyView: React.FC = () => {
           setComposerDefaultChapter({ subjectId: chap.subjectId, chapterId: chap.id });
           setShowDoubtComposer(true);
         }}
+      />
+
+      <VaultUploadSheet
+        open={showVaultUpload}
+        editingResource={editingVaultResource}
+        defaultSubjectId={vaultUploadDefault.subjectId}
+        defaultChapterId={vaultUploadDefault.chapterId}
+        onClose={() => {
+          setShowVaultUpload(false);
+          setEditingVaultResourceId(null);
+        }}
+      />
+
+      <VaultViewerSheet
+        resource={activeVaultResource}
+        chapterSiblings={activeVaultSiblings}
+        onSelectResource={(res) => setActiveVaultResourceId(res.id)}
+        onEdit={handleEditVaultResource}
+        onClose={() => setActiveVaultResourceId(null)}
       />
     </>
   );

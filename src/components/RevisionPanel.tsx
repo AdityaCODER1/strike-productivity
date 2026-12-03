@@ -4,10 +4,17 @@ import {
   CalendarClock,
   Check,
   Clock,
+  Cloud,
   FileText,
   Flame,
+  FolderOpen,
+  HardDrive,
+  Image as ImageIcon,
+  Link2,
   Loader2,
+  Plus,
   RefreshCw,
+  Search,
   Send,
   Sparkles,
   Undo2,
@@ -27,6 +34,10 @@ import {
   RevisionBudgetPreset,
   RevisionChecklistItem,
   RevisionConfidence,
+  VAULT_RESOURCE_TAGS,
+  VAULT_RESOURCE_TAG_META,
+  VaultResource,
+  VaultResourceTag,
 } from '../types/models';
 import { ChapterSummaryScope } from '../services/gemini';
 import { useStrike } from '../state/StrikeContext';
@@ -35,12 +46,15 @@ import {
   computeNextRevisionIntervalDays,
   getRevisionScheduleBuckets,
 } from '../state/revisionLogic';
+import { formatVaultFileSize } from '../utils/imageCompression';
 
-type RevisionSubView = 'today' | 'schedule' | 'retention';
+type RevisionSubView = 'today' | 'vault' | 'schedule' | 'retention';
 
 interface RevisionPanelProps {
   onOpenChapterDetail: (chapterId: string) => void;
   onOpenChapterSummary: (chapter: NcertChapter, scope: ChapterSummaryScope) => void;
+  onOpenVaultViewer: (resource: VaultResource) => void;
+  onOpenVaultUpload: (defaults?: { subjectId?: StudySubjectId; chapterId?: string }) => void;
   onGoToChapters: () => void;
 }
 
@@ -82,6 +96,8 @@ function formatLastRevisedText(status: ChapterRevisionStatus): string {
 export const RevisionPanel: React.FC<RevisionPanelProps> = ({
   onOpenChapterDetail,
   onOpenChapterSummary,
+  onOpenVaultViewer,
+  onOpenVaultUpload,
   onGoToChapters,
 }) => {
   const {
@@ -91,6 +107,8 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
     chapterProgress,
     mistakes,
     doubts,
+    vaultResources,
+    localVaultBlobIds,
     studySettings,
     preferences,
     revisionPlans,
@@ -114,6 +132,9 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
   const [alsoLogToday, setAlsoLogToday] = useState(true);
   const [activeScheduleChapterId, setActiveScheduleChapterId] = useState<string | null>(null);
   const [retentionSubjectFilter, setRetentionSubjectFilter] = useState<'all' | StudySubjectId>('all');
+  const [vaultSearch, setVaultSearch] = useState('');
+  const [vaultSubjectFilter, setVaultSubjectFilter] = useState<'all' | StudySubjectId>('all');
+  const [vaultTagFilter, setVaultTagFilter] = useState<'all' | VaultResourceTag>('all');
 
   const hasGeminiKey = Boolean(preferences.geminiApiKey.trim());
   const activeRevisionModel = studySettings.revisionModel || DEFAULT_REVISION_GEMINI_MODEL;
@@ -227,6 +248,62 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
     }
     return { list, fresh, dueSoon, overdue };
   }, [scheduleBuckets.eligibleStatuses, retentionSubjectFilter]);
+
+  const localVaultBlobIdSet = useMemo(() => new Set(localVaultBlobIds), [localVaultBlobIds]);
+
+  const { vaultByChapter, vaultChapterCount, filteredVaultGroups } = useMemo(() => {
+    const byChapter = new Map<string, VaultResource[]>();
+    for (const item of vaultResources) {
+      const list = byChapter.get(item.chapterId);
+      if (list) list.push(item);
+      else byChapter.set(item.chapterId, [item]);
+    }
+
+    const q = vaultSearch.trim().toLowerCase();
+    const filtered = vaultResources.filter((item) => {
+      if (vaultSubjectFilter !== 'all' && item.subjectId !== vaultSubjectFilter) return false;
+      if (vaultTagFilter !== 'all' && item.tag !== vaultTagFilter) return false;
+      if (q) {
+        const chap = getChapterById(item.chapterId);
+        const tagLabel = VAULT_RESOURCE_TAG_META[item.tag]?.label ?? '';
+        const hay = `${item.title} ${item.note ?? ''} ${item.fileName ?? ''} ${tagLabel} ${
+          chap?.title ?? ''
+        }`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const groupsMap = new Map<
+      string,
+      {
+        chapterId: string;
+        subjectId: StudySubjectId;
+        chapter?: NcertChapter;
+        items: VaultResource[];
+      }
+    >();
+    for (const item of filtered) {
+      const chap = getChapterById(item.chapterId);
+      const existing = groupsMap.get(item.chapterId);
+      if (existing) {
+        existing.items.push(item);
+      } else {
+        groupsMap.set(item.chapterId, {
+          chapterId: item.chapterId,
+          subjectId: chap?.subjectId ?? item.subjectId,
+          chapter: chap,
+          items: [item],
+        });
+      }
+    }
+
+    return {
+      vaultByChapter: byChapter,
+      vaultChapterCount: byChapter.size,
+      filteredVaultGroups: Array.from(groupsMap.values()),
+    };
+  }, [vaultResources, vaultSearch, vaultSubjectFilter, vaultTagFilter]);
 
   const handleGenerateAll = async () => {
     setRefreshingSubjectId(null);
@@ -433,8 +510,8 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
 
   return (
     <div className="stack-md">
-      {/* Inner Segmented Control: Today | Schedule | Retention */}
-      <div className="ios-segmented" role="tablist" aria-label="Revision views">
+      {/* Inner Segmented Control: Today | Vault | Schedule | Retention */}
+      <div className="ios-segmented ios-segmented--compact" role="tablist" aria-label="Revision views">
         <button
           id="revise-subview-today"
           type="button"
@@ -444,6 +521,16 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
           onClick={() => setSubView('today')}
         >
           Today
+        </button>
+        <button
+          id="revise-subview-vault"
+          type="button"
+          role="tab"
+          aria-selected={subView === 'vault'}
+          className={`ios-segmented-btn ${subView === 'vault' ? 'ios-segmented-btn--active' : ''}`}
+          onClick={() => setSubView('vault')}
+        >
+          Vault{vaultResources.length > 0 ? ` (${vaultResources.length})` : ''}
         </button>
         <button
           id="revise-subview-schedule"
@@ -758,6 +845,22 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
                                         </button>
                                       )}
 
+                                    {(() => {
+                                      const chapVaultItems = vaultByChapter.get(item.chapterId) ?? [];
+                                      if (chapVaultItems.length === 0) return null;
+                                      return (
+                                        <button
+                                          type="button"
+                                          className="bucket-chip bucket-chip--compact"
+                                          aria-label={`Open Vault for ${chapter?.title ?? item.chapterId} (${chapVaultItems.length})`}
+                                          onClick={() => onOpenVaultViewer(chapVaultItems[0])}
+                                        >
+                                          <FolderOpen size={11} />
+                                          Vault ({chapVaultItems.length})
+                                        </button>
+                                      );
+                                    })()}
+
                                     {snoozed ? (
                                       <button
                                         type="button"
@@ -838,6 +941,275 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
                 );
               })}
             </>
+          )}
+        </>
+      )}
+
+      {/* ========================== VAULT SUB-VIEW ========================== */}
+      {subView === 'vault' && (
+        <>
+          <section className="ios-card revision-control-card" aria-label="Chapter Study Vault">
+            <div className="row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
+              <div className="stack-sm" style={{ gap: 2 }}>
+                <span className="ios-group-title">Chapter Study Vault</span>
+                <span className="field-hint">
+                  {vaultResources.length}{' '}
+                  {vaultResources.length === 1 ? 'file' : 'files'} across {vaultChapterCount}{' '}
+                  {vaultChapterCount === 1 ? 'chapter' : 'chapters'}
+                </span>
+              </div>
+              <button
+                id="vault-add-btn"
+                type="button"
+                className="btn btn--primary btn--sm btn--pill"
+                onClick={() =>
+                  onOpenVaultUpload(
+                    vaultSubjectFilter !== 'all' ? { subjectId: vaultSubjectFilter } : undefined
+                  )
+                }
+              >
+                <Plus size={14} />
+                Add File / Link
+              </button>
+            </div>
+          </section>
+
+          {/* Search + Subject Filter + Tag Filter */}
+          <div className="stack-sm">
+            <div style={{ position: 'relative' }}>
+              <Search
+                size={15}
+                style={{
+                  position: 'absolute',
+                  left: 12,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  color: 'var(--text-tertiary)',
+                  pointerEvents: 'none',
+                }}
+              />
+              <input
+                type="search"
+                className="ios-input"
+                style={{ paddingLeft: 36, fontSize: 14.5 }}
+                placeholder="Search trends, formula PDFs, or chapters…"
+                value={vaultSearch}
+                onChange={(e) => setVaultSearch(e.target.value)}
+              />
+            </div>
+
+            <div className="filter-strip" role="tablist" aria-label="Filter vault by subject">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={vaultSubjectFilter === 'all'}
+                className={`filter-pill ${vaultSubjectFilter === 'all' ? 'filter-pill--active' : ''}`}
+                onClick={() => setVaultSubjectFilter('all')}
+              >
+                All
+              </button>
+              {STUDY_SUBJECTS.map((subj) => (
+                <button
+                  key={subj.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={vaultSubjectFilter === subj.id}
+                  className={`filter-pill ${
+                    vaultSubjectFilter === subj.id ? 'filter-pill--active' : ''
+                  }`}
+                  onClick={() => setVaultSubjectFilter(subj.id)}
+                >
+                  <span
+                    className={`cat-dot cat-swatch--${subj.colorToken}`}
+                    style={vaultSubjectFilter === subj.id ? { background: '#ffffff' } : undefined}
+                  />
+                  {subj.name}
+                </button>
+              ))}
+            </div>
+
+            <div className="filter-strip" role="tablist" aria-label="Filter vault by tag">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={vaultTagFilter === 'all'}
+                className={`filter-pill ${vaultTagFilter === 'all' ? 'filter-pill--active' : ''}`}
+                onClick={() => setVaultTagFilter('all')}
+              >
+                All Tags
+              </button>
+              {VAULT_RESOURCE_TAGS.map((tagKey) => {
+                const meta = VAULT_RESOURCE_TAG_META[tagKey];
+                const active = vaultTagFilter === tagKey;
+                return (
+                  <button
+                    key={tagKey}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`filter-pill ${active ? 'filter-pill--active' : ''}`}
+                    onClick={() => setVaultTagFilter(tagKey)}
+                  >
+                    <span
+                      className={`cat-dot cat-swatch--${meta.colorToken}`}
+                      style={active ? { background: '#ffffff' } : undefined}
+                    />
+                    {meta.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {filteredVaultGroups.length > 0 ? (
+            filteredVaultGroups.map((group) => {
+              const subj = getSubjectMeta(group.subjectId);
+              return (
+                <section
+                  key={group.chapterId}
+                  className="ios-group"
+                  aria-label={`Vault for ${group.chapter?.title ?? group.chapterId}`}
+                >
+                  <div className="ios-group-header">
+                    <button
+                      type="button"
+                      className="ios-group-title row-gap"
+                      style={{ gap: 7, textAlign: 'left', minWidth: 0 }}
+                      onClick={() => group.chapter && onOpenChapterDetail(group.chapter.id)}
+                    >
+                      <span className={`cat-dot cat-swatch--${subj.colorToken}`} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {group.chapter
+                          ? `Cl.${group.chapter.classLevel} · ${group.chapter.title}`
+                          : group.chapterId}
+                      </span>
+                      <span className="ios-group-count">({group.items.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="group-action-chip"
+                      aria-label={`Add Vault item to ${group.chapter?.title ?? group.chapterId}`}
+                      onClick={() =>
+                        onOpenVaultUpload({
+                          subjectId: group.subjectId,
+                          chapterId: group.chapterId,
+                        })
+                      }
+                    >
+                      <Plus size={11} />
+                      Add
+                    </button>
+                  </div>
+
+                  <div className="ios-list">
+                    {group.items.map((item) => {
+                      const tagMeta = VAULT_RESOURCE_TAG_META[item.tag];
+                      const hasLocalCopy =
+                        item.resourceType === 'link' ||
+                        Boolean(item.inlineDataUrl) ||
+                        localVaultBlobIdSet.has(item.id);
+
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className="ios-row ios-row--flush ios-row-interactive vault-item-row"
+                          onClick={() => onOpenVaultViewer(item)}
+                        >
+                          {item.resourceType === 'image' && item.inlineDataUrl ? (
+                            <img
+                              src={item.inlineDataUrl}
+                              alt=""
+                              className="vault-thumb"
+                            />
+                          ) : (
+                            <span
+                              className={`vault-type-badge vault-type-badge--${item.resourceType}`}
+                              aria-hidden="true"
+                            >
+                              {item.resourceType === 'pdf' ? (
+                                <FileText size={16} />
+                              ) : item.resourceType === 'image' ? (
+                                <ImageIcon size={16} />
+                              ) : (
+                                <Link2 size={16} />
+                              )}
+                            </span>
+                          )}
+
+                          <div className="revision-schedule-main" style={{ flex: 1 }}>
+                            <span className="revision-item-title">{item.title}</span>
+                            {item.note && (
+                              <span className="field-hint" style={{ margin: 0 }}>
+                                {item.note}
+                              </span>
+                            )}
+                            <div className="revision-meta-row">
+                              <span className={`cat-pill cat-token--${tagMeta.colorToken}`}>
+                                {tagMeta.shortLabel}
+                              </span>
+                              {item.sizeBytes ? (
+                                <span className="log-meta-note">
+                                  {formatVaultFileSize(item.sizeBytes)}
+                                </span>
+                              ) : null}
+                              <span
+                                className={`vault-sync-pill ${
+                                  item.syncState === 'cloud'
+                                    ? 'vault-sync-pill--cloud'
+                                    : 'vault-sync-pill--local'
+                                }`}
+                              >
+                                {item.syncState === 'cloud' ? (
+                                  <>
+                                    <Cloud size={10} />
+                                    Synced
+                                  </>
+                                ) : (
+                                  <>
+                                    <HardDrive size={10} />
+                                    {hasLocalCopy ? 'Device' : 'Other Device'}
+                                  </>
+                                )}
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              );
+            })
+          ) : (
+            <div className="ios-card">
+              <div className="empty-state">
+                <div className="empty-state-icon">
+                  <FolderOpen size={20} />
+                </div>
+                <p className="empty-state-title">
+                  {vaultResources.length === 0
+                    ? 'Your Chapter Vault is empty'
+                    : 'No matching Vault items'}
+                </p>
+                <p className="empty-state-subtitle">
+                  {vaultResources.length === 0
+                    ? 'Store crisp photos of NCERT trends & volatile facts, formula PDFs, or Google Drive links per chapter for instant revision on the go.'
+                    : 'Try clearing your search or switching subject/tag filters.'}
+                </p>
+                {vaultResources.length === 0 && (
+                  <button
+                    type="button"
+                    className="btn btn--tinted btn--sm btn--pill"
+                    style={{ marginTop: 8 }}
+                    onClick={() => onOpenVaultUpload()}
+                  >
+                    <Plus size={13} />
+                    Add First File or Link
+                  </button>
+                )}
+              </div>
+            </div>
           )}
         </>
       )}

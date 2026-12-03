@@ -6,6 +6,7 @@ import {
   getChapterById,
   getSubjectMeta,
   isDoubtsCategoryName,
+  isLearningCategoryName,
   isMistakesCategoryName,
   isStudyTaggedCategory,
   isValidSubjectId,
@@ -24,10 +25,12 @@ import {
   REVISION_BUDGET_META,
   RevisionBudgetPreset,
   RevisionChecklistItem,
+  RevisionConfidence,
   TaskBucket,
   TaskItem,
   isValidMistakeType,
   isValidRevisionActionMode,
+  isValidRevisionConfidence,
 } from '../types/models';
 import type { RevisionPromptCandidate } from '../state/revisionLogic';
 import { createId } from '../utils/date';
@@ -39,6 +42,8 @@ export interface ParsedCompletedActivity {
   matchedOpenTaskId: string | null;
   subjectId?: StudySubjectId;
   chapterId?: string;
+  isRevision?: boolean;
+  revisionConfidence?: RevisionConfidence;
 }
 
 export interface ParsedUnfinishedTask {
@@ -269,6 +274,19 @@ export function buildBrainDumpResponseSchema(
                 'Exact id from the provided OPEN_TASKS list if this activity clearly completes that open task; otherwise null.',
             },
             ...nullableStudyFields,
+            isRevision: {
+              type: 'BOOLEAN',
+              nullable: true,
+              description:
+                'True ONLY when category is "Learning" and the user explicitly revised, reviewed, brushed up, or re-read an already-studied NCERT PCB chapter/topic (e.g. "revised Ray Optics", "reviewed d-block trends", "brushed up Plant Kingdom examples"). False/null for first-time studying or non-study items.',
+            },
+            revisionConfidence: {
+              type: 'STRING',
+              nullable: true,
+              enum: ['shaky', 'okay', 'solid'],
+              description:
+                'Only when isRevision=true: "shaky" if user mentions struggling/forgetting/confused, "solid" if confident/smooth/mastered, otherwise "okay". Null when isRevision is not true.',
+            },
           },
           required: ['title', 'category'],
         },
@@ -417,8 +435,9 @@ export function buildBrainDumpPrompt(
           '3. If a completed activity clearly completes one of the OPEN_TASKS below, set matchedOpenTaskId to its exact id; otherwise set matchedOpenTaskId to null.',
           '4. If the user mentions something unfinished, skipped, blocked, or to do tomorrow/next, extract it into unfinishedTasks (do NOT duplicate items already in OPEN_TASKS). Use suggestedBucket="tomorrow" when they plan to do it tomorrow/next day, "today" for remaining today tasks, and "later" for general backlog.',
           '5. For items categorized as "Learning", "Doubts", or "Mistakes" about Physics, Chemistry, or Biology, tag subjectId and exact chapterId from NCERT_CATALOG below. For ALL non-study categories (Work, Personal, Health, Home, Social, etc.), ALWAYS set subjectId=null and chapterId=null.',
-          '6. Distinguish Doubts vs Mistakes: if the user is still confused/stuck on a question and needs an explanation later, put it in doubts. If the user got a question wrong, made a silly/sign/formula slip, misread an option, or fell for an NCERT trap in a mock/PYQ/practice, put it in mistakes with subjectId, chapterId, mistakeType, correctionNote, and optional sourceLabel (and do not duplicate it as a completed activity unless they also did separate study work).',
-          '7. Do not invent activities, doubts, or mistakes the user did not mention.',
+          '6. Revision Detection: For a "Learning" completed activity where the user explicitly revised, reviewed, brushed up, or re-read an already-studied NCERT PCB chapter/topic (e.g. "revised Ray Optics", "reviewed d-block trends", "brushed up Plant Kingdom examples"), set isRevision=true and revisionConfidence="shaky" (if struggling/forgetting/confused), "solid" (if confident/smooth/mastered), or "okay" (default). Leave isRevision=false/null and revisionConfidence=null for first-time learning or non-study items — never invent revisions.',
+          '7. Distinguish Doubts vs Mistakes: if the user is still confused/stuck on a question and needs an explanation later, put it in doubts. If the user got a question wrong, made a silly/sign/formula slip, misread an option, or fell for an NCERT trap in a mock/PYQ/practice, put it in mistakes with subjectId, chapterId, mistakeType, correctionNote, and optional sourceLabel (and do not duplicate it as a completed activity unless they also did separate study work).',
+          '8. Do not invent activities, doubts, or mistakes the user did not mention.',
         ];
 
   return [
@@ -503,6 +522,15 @@ export function parseGeminiBrainDumpPayload(
             ? item.category
             : fallbackCategory;
           const studyLink = resolveStudyLink(category, item.subjectId, item.chapterId);
+          const isValidRevision =
+            item.isRevision === true &&
+            isLearningCategoryName(category) &&
+            Boolean(studyLink.chapterId);
+          const revisionConfidence: RevisionConfidence | undefined = isValidRevision
+            ? isValidRevisionConfidence(item.revisionConfidence)
+              ? item.revisionConfidence
+              : 'okay'
+            : undefined;
           return {
             title: item.title.trim(),
             category,
@@ -511,6 +539,7 @@ export function parseGeminiBrainDumpPayload(
                 ? item.matchedOpenTaskId
                 : null,
             ...studyLink,
+            ...(isValidRevision ? { isRevision: true, revisionConfidence } : {}),
           };
         })
     : [];

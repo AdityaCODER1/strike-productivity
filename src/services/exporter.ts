@@ -14,15 +14,25 @@ import {
   StrikeExportPayload,
   StudySettings,
   TaskItem,
+  VAULT_RESOURCE_TAG_META,
+  VaultResource,
   isValidMistakeType,
   isValidRevisionActionMode,
   isValidRevisionBudgetPreset,
   isValidRevisionConfidence,
+  isValidVaultResourceTag,
+  isValidVaultResourceType,
 } from '../types/models';
 import { sortLogsForDisplay, sortTasksForDisplay } from '../state/taskLogLogic';
 import { toDateKey } from '../utils/date';
+import {
+  MAX_CLOUD_INLINE_BYTES,
+  estimateDataUrlBytes,
+  formatVaultFileSize,
+} from '../utils/imageCompression';
 
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const HTTP_URL_RE = /^https?:\/\/.+/i;
 
 function hasChapterRevisionMetadata(state?: ChapterStudyState | null): boolean {
   if (!state) return false;
@@ -36,12 +46,24 @@ function hasChapterRevisionMetadata(state?: ChapterStudyState | null): boolean {
   );
 }
 
+function sanitizeVaultResourceForExport(resource: VaultResource): VaultResource {
+  const keepInline =
+    resource.syncState === 'cloud' &&
+    typeof resource.inlineDataUrl === 'string' &&
+    estimateDataUrlBytes(resource.inlineDataUrl) <= MAX_CLOUD_INLINE_BYTES;
+  return {
+    ...resource,
+    inlineDataUrl: resource.resourceType === 'link' ? null : keepInline ? resource.inlineDataUrl : null,
+  };
+}
+
 export interface StudyExportExtras {
   chapterProgress?: Record<string, ChapterStudyState>;
   doubts?: DoubtItem[];
   mistakes?: MistakeItem[];
   studySettings?: StudySettings;
   revisionPlans?: Record<string, DailyRevisionPlan>;
+  vaultResources?: VaultResource[];
 }
 
 export function buildExportPayload(
@@ -51,10 +73,12 @@ export function buildExportPayload(
   now: Date = new Date(),
   extras?: StudyExportExtras
 ): StrikeExportPayload {
+  const hasVault = Boolean(extras?.vaultResources && extras.vaultResources.length > 0);
   const hasV4Revision = Boolean(
-    extras &&
-      ((extras.revisionPlans && Object.keys(extras.revisionPlans).length > 0) ||
-        Object.values(extras.chapterProgress ?? {}).some(hasChapterRevisionMetadata))
+    hasVault ||
+      (extras &&
+        ((extras.revisionPlans && Object.keys(extras.revisionPlans).length > 0) ||
+          Object.values(extras.chapterProgress ?? {}).some(hasChapterRevisionMetadata)))
   );
   const hasMistakes = Boolean(extras?.mistakes && extras.mistakes.length > 0);
   const hasV2Extras = Boolean(
@@ -77,6 +101,9 @@ export function buildExportPayload(
     ...(extras?.studySettings ? { studySettings: extras.studySettings } : {}),
     ...(extras?.revisionPlans && Object.keys(extras.revisionPlans).length > 0
       ? { revisionPlans: extras.revisionPlans }
+      : {}),
+    ...(hasVault
+      ? { vaultResources: extras!.vaultResources!.map(sanitizeVaultResourceForExport) }
       : {}),
   };
 }
@@ -153,7 +180,8 @@ export function serializeToMarkdown(
     for (const [day, entries] of grouped.entries()) {
       lines.push(`### ${day}`);
       for (const entry of entries) {
-        lines.push(`- **[${entry.category}]** ${entry.title}${formatChapterTag(entry.chapterId)}`);
+        const revTag = entry.isRevision ? ' `[Revised]`' : '';
+        lines.push(`- **[${entry.category}]** ${entry.title}${revTag}${formatChapterTag(entry.chapterId)}`);
       }
       lines.push('');
     }
@@ -257,6 +285,40 @@ export function serializeToMarkdown(
     lines.push('');
   }
 
+  const vaultResources = extras?.vaultResources ?? [];
+  if (vaultResources.length > 0) {
+    lines.push('## Chapter Vault', '');
+    const groupedVault = new Map<string, VaultResource[]>();
+    for (const item of vaultResources) {
+      const bucket = groupedVault.get(item.chapterId) ?? [];
+      bucket.push(item);
+      groupedVault.set(item.chapterId, bucket);
+    }
+    for (const [chapterId, items] of groupedVault.entries()) {
+      const ch = getChapterById(chapterId);
+      const heading = ch
+        ? `${getSubjectMeta(ch.subjectId).name} Cl.${ch.classLevel} — ${ch.title}`
+        : items[0].subjectId;
+      lines.push(`### ${heading}`);
+      for (const item of items) {
+        const typeLabel =
+          item.resourceType === 'pdf' ? 'PDF' : item.resourceType === 'image' ? 'Image' : 'Link';
+        const tagLabel = VAULT_RESOURCE_TAG_META[item.tag]?.shortLabel ?? item.tag;
+        const sizeStr = item.sizeBytes ? ` · ${formatVaultFileSize(item.sizeBytes)}` : '';
+        const syncStr = item.syncState === 'local_only' ? ' · On Device' : ' · Synced';
+        const linkPart =
+          item.resourceType === 'link' && item.externalUrl
+            ? ` — [${item.externalUrl}](${item.externalUrl})`
+            : '';
+        lines.push(`- **[${typeLabel}]** ${item.title} \`${tagLabel}\`${sizeStr}${syncStr}${linkPart}`);
+        if (item.note) {
+          lines.push(`  - Note: ${item.note}`);
+        }
+      }
+      lines.push('');
+    }
+  }
+
   return `${lines.join('\n').trim()}\n`;
 }
 
@@ -310,6 +372,11 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
     )
     .map((l) => {
       const chap = getChapterById(typeof l.chapterId === 'string' ? l.chapterId : undefined);
+      const isRevision = l.isRevision === true ? true : undefined;
+      const revisionConfidence =
+        isRevision && isValidRevisionConfidence(l.revisionConfidence)
+          ? l.revisionConfidence
+          : undefined;
       return {
         id: l.id,
         dateKey: l.dateKey,
@@ -320,6 +387,8 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
           : isValidSubjectId(l.subjectId)
           ? { subjectId: l.subjectId }
           : {}),
+        ...(isRevision ? { isRevision: true } : {}),
+        ...(revisionConfidence ? { revisionConfidence } : {}),
         source: l.source === 'task_checkoff' || l.source === 'manual' ? l.source : 'brain_dump',
         linkedTaskId: typeof l.linkedTaskId === 'string' ? l.linkedTaskId : null,
         rawDumpId: typeof l.rawDumpId === 'string' ? l.rawDumpId : undefined,
@@ -576,8 +645,74 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
     }
   }
 
+  let vaultResources: VaultResource[] | undefined;
+  if (Array.isArray(parsed.vaultResources)) {
+    const sanitizedVault: VaultResource[] = [];
+    for (const raw of parsed.vaultResources) {
+      if (!raw || typeof raw !== 'object') continue;
+      if (typeof raw.id !== 'string' || typeof raw.title !== 'string' || !raw.title.trim()) continue;
+      if (!isValidVaultResourceType(raw.resourceType)) continue;
+      const chap = getChapterById(typeof raw.chapterId === 'string' ? raw.chapterId : undefined);
+      const subjectId =
+        chap?.subjectId ?? (isValidSubjectId(raw.subjectId) ? raw.subjectId : 'physics');
+      const chapterId = chap?.id ?? (typeof raw.chapterId === 'string' ? raw.chapterId : '');
+      if (!chapterId) continue;
+
+      const externalUrl =
+        raw.resourceType === 'link' &&
+        typeof raw.externalUrl === 'string' &&
+        HTTP_URL_RE.test(raw.externalUrl.trim())
+          ? raw.externalUrl.trim()
+          : undefined;
+      if (raw.resourceType === 'link' && !externalUrl) continue;
+
+      const rawInline =
+        raw.resourceType !== 'link' &&
+        typeof raw.inlineDataUrl === 'string' &&
+        raw.inlineDataUrl.startsWith('data:') &&
+        estimateDataUrlBytes(raw.inlineDataUrl) <= MAX_CLOUD_INLINE_BYTES
+          ? raw.inlineDataUrl
+          : null;
+
+      const syncState: VaultResource['syncState'] =
+        raw.resourceType === 'link'
+          ? 'cloud'
+          : raw.syncState === 'local_only' || !rawInline
+          ? 'local_only'
+          : 'cloud';
+
+      sanitizedVault.push({
+        id: raw.id,
+        subjectId,
+        chapterId,
+        title: raw.title.trim(),
+        resourceType: raw.resourceType,
+        tag: isValidVaultResourceTag(raw.tag) ? raw.tag : 'short_notes',
+        ...(typeof raw.note === 'string' && raw.note.trim() ? { note: raw.note.trim() } : {}),
+        ...(typeof raw.fileName === 'string' && raw.fileName.trim()
+          ? { fileName: raw.fileName.trim() }
+          : {}),
+        ...(typeof raw.mimeType === 'string' && raw.mimeType.trim()
+          ? { mimeType: raw.mimeType.trim() }
+          : {}),
+        ...(typeof raw.sizeBytes === 'number' && Number.isFinite(raw.sizeBytes) && raw.sizeBytes >= 0
+          ? { sizeBytes: Math.floor(raw.sizeBytes) }
+          : {}),
+        ...(externalUrl ? { externalUrl } : {}),
+        inlineDataUrl: syncState === 'cloud' && raw.resourceType !== 'link' ? rawInline : null,
+        syncState,
+        createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : Date.now(),
+        updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
+      });
+    }
+    if (sanitizedVault.length > 0) {
+      vaultResources = sanitizedVault;
+    }
+  }
+
   const hasV4Revision = Boolean(
-    (revisionPlans && Object.keys(revisionPlans).length > 0) ||
+    (vaultResources && vaultResources.length > 0) ||
+      (revisionPlans && Object.keys(revisionPlans).length > 0) ||
       Object.values(chapterProgress ?? {}).some(hasChapterRevisionMetadata)
   );
 
@@ -602,6 +737,7 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
     ...(mistakes ? { mistakes } : {}),
     ...(studySettings ? { studySettings } : {}),
     ...(revisionPlans ? { revisionPlans } : {}),
+    ...(vaultResources ? { vaultResources } : {}),
   };
 }
 
