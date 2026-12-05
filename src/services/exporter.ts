@@ -78,7 +78,9 @@ export function buildExportPayload(
     hasVault ||
       (extras &&
         ((extras.revisionPlans && Object.keys(extras.revisionPlans).length > 0) ||
-          Object.values(extras.chapterProgress ?? {}).some(hasChapterRevisionMetadata)))
+          Object.values(extras.chapterProgress ?? {}).some(hasChapterRevisionMetadata) ||
+          Boolean(extras.studySettings?.targetExamDateKey) ||
+          Boolean(extras.studySettings?.targetExamLabel)))
   );
   const hasMistakes = Boolean(extras?.mistakes && extras.mistakes.length > 0);
   const hasV2Extras = Boolean(
@@ -269,8 +271,16 @@ export function serializeToMarkdown(
   const revisedChapters = Object.values(extras?.chapterProgress ?? {})
     .filter((p) => (p.revisionCount ?? 0) > 0 || Boolean(p.lastRevisedDateKey) || Boolean(p.nextDueDateKey))
     .sort((a, b) => (a.nextDueDateKey ?? '9999-99-99').localeCompare(b.nextDueDateKey ?? '9999-99-99'));
-  if (revisedChapters.length > 0) {
+  const targetExamDateKey = extras?.studySettings?.targetExamDateKey;
+  if (revisedChapters.length > 0 || targetExamDateKey) {
     lines.push('## Revision Tracker', '');
+    if (targetExamDateKey) {
+      const targetExamLabel = extras?.studySettings?.targetExamLabel?.trim() || 'Exam';
+      lines.push(`Target Exam: ${targetExamLabel} (${targetExamDateKey})`);
+      if (revisedChapters.length > 0) {
+        lines.push('');
+      }
+    }
     for (const p of revisedChapters) {
       const ch = getChapterById(p.chapterId);
       if (!ch) continue;
@@ -562,6 +572,16 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
       parsed.studySettings.revisionCoverageThreshold !== undefined && Number.isFinite(rawThresh)
         ? Math.max(5, Math.min(100, Math.round(rawThresh)))
         : undefined;
+    const targetExamDateKey =
+      typeof parsed.studySettings.targetExamDateKey === 'string' &&
+      DATE_KEY_RE.test(parsed.studySettings.targetExamDateKey.trim())
+        ? parsed.studySettings.targetExamDateKey.trim()
+        : undefined;
+    const targetExamLabel =
+      typeof parsed.studySettings.targetExamLabel === 'string' &&
+      parsed.studySettings.targetExamLabel.trim()
+        ? parsed.studySettings.targetExamLabel.trim().slice(0, 32)
+        : undefined;
 
     studySettings = {
       showArchivedNcert: Boolean(parsed.studySettings.showArchivedNcert),
@@ -569,6 +589,8 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
       pyqYearEnd: Math.max(1988, Math.min(2035, Math.max(start, end))),
       ...(revisionModel ? { revisionModel } : {}),
       ...(revisionCoverageThreshold !== undefined ? { revisionCoverageThreshold } : {}),
+      ...(targetExamDateKey ? { targetExamDateKey } : {}),
+      ...(targetExamLabel ? { targetExamLabel } : {}),
     };
   }
 
@@ -713,7 +735,9 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
   const hasV4Revision = Boolean(
     (vaultResources && vaultResources.length > 0) ||
       (revisionPlans && Object.keys(revisionPlans).length > 0) ||
-      Object.values(chapterProgress ?? {}).some(hasChapterRevisionMetadata)
+      Object.values(chapterProgress ?? {}).some(hasChapterRevisionMetadata) ||
+      Boolean(studySettings?.targetExamDateKey) ||
+      Boolean(studySettings?.targetExamLabel)
   );
 
   const version: 1 | 2 | 3 | 4 =

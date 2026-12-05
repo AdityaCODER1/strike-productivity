@@ -665,4 +665,140 @@ describe('gemini service', () => {
     expect(parsed.completedActivities[3].isRevision).toBeUndefined();
     expect(parsed.completedActivities[3].revisionConfidence).toBeUndefined();
   });
+
+  it('joins multiple non-thought text parts, ignores thought parts, passes maxOutputTokens 8192, and warns on MAX_TOKENS', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  { thought: true, text: 'Internal chain-of-thought reasoning that must not leak.' },
+                  { text: '**Step 1:** Use the Nernst equation $E = E^\\circ - \\frac{0.059}{n}\\log Q$.\n\n' },
+                  { text: '**Step 2:** Substitute $Q = 10$ to get the final cell potential.' },
+                ],
+              },
+            },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              finishReason: 'MAX_TOKENS',
+              content: {
+                parts: [{ text: '**Derivation:** Start with $\\Delta G = -nFE$' }],
+              },
+            },
+          ],
+        }),
+      });
+
+    const fullExplanation = await explainDoubtWithGemini({
+      apiKey: 'test-key',
+      subjectName: 'Chemistry',
+      chapterTitle: 'Electrochemistry',
+      classLevel: 12,
+      title: 'Nernst dilution effect',
+      questionText: 'How does dilution change E_cell?',
+      fetchImpl: mockFetch as unknown as typeof fetch,
+    });
+
+    expect(fullExplanation).not.toContain('Internal chain-of-thought');
+    expect(fullExplanation).toContain('**Step 1:**');
+    expect(fullExplanation).toContain('final cell potential.');
+
+    const [, firstInit] = mockFetch.mock.calls[0];
+    const firstBody = JSON.parse(firstInit.body as string);
+    expect(firstBody.generationConfig.maxOutputTokens).toBe(8192);
+    expect(firstBody.contents[0].parts[0].text).toContain('LaTeX math');
+
+    const truncatedExplanation = await explainDoubtWithGemini({
+      apiKey: 'test-key',
+      subjectName: 'Chemistry',
+      chapterTitle: 'Electrochemistry',
+      classLevel: 12,
+      title: 'Gibbs free energy derivation',
+      questionText: 'Derive delta G relation',
+      fetchImpl: mockFetch as unknown as typeof fetch,
+    });
+
+    expect(truncatedExplanation).toContain('Response reached output limit');
+  });
+
+  it('includes TARGET_EXAM context line in revision plan prompt when examCountdown is within 60 days', async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    coachNote: 'Sprint pass on Ray Optics before NEET.',
+                    items: [
+                      {
+                        subjectId: 'physics',
+                        chapterId: 'phy-12-ray-optics',
+                        title: 'Rapid formula check',
+                        directive: 'Write mirror and lens formulas cleanly.',
+                        mode: 'formula_recall',
+                        estimatedMinutes: 12,
+                        reasonTag: 'Exam Sprint',
+                        priority: 'high',
+                      },
+                    ],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    });
+
+    await generateDailyRevisionPlanWithGemini({
+      apiKey: 'test-key',
+      dateKey: '2026-12-01',
+      budget: 'light',
+      candidates: [
+        {
+          chapterId: 'phy-12-ray-optics',
+          subjectId: 'physics',
+          classLevel: 12,
+          chapterTitle: 'Ray Optics and Optical Instruments',
+          coveragePercent: 75,
+          revisionCount: 1,
+          daysOverdue: 0,
+          daysUntilDue: 0,
+          daysSinceLastActivity: 3,
+          urgencyScore: 80,
+          volatilityLevel: 'high',
+          volatilityScore: 35,
+          volatilityReasons: ['High-volatility NCERT'],
+          completedPyqCount: 4,
+          hasPyqTracker: true,
+          activeMistakes: [],
+          openDoubts: [],
+        },
+      ],
+      examCountdown: {
+        label: 'NEET 2027',
+        daysUntilExam: 21,
+        tier: 'final_month',
+      },
+      fetchImpl: mockFetch as unknown as typeof fetch,
+    });
+
+    const [, init] = mockFetch.mock.calls[0];
+    const body = JSON.parse(init.body as string);
+    expect(body.contents[0].parts[0].text).toContain('TARGET_EXAM: NEET 2027 (21 days left, tier: final_month)');
+  });
 });

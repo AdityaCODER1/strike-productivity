@@ -222,4 +222,49 @@ describe('Strike App end-to-end flows', () => {
       within(tomorrowSection).getByText('Revise Organic Chemistry named reactions')
     ).toBeInTheDocument();
   });
+
+  it('allows manually selecting a category in Plan composer, editing an existing task category, and carries the category on check-off to Today', () => {
+    render(<App />);
+    clickTab('Plan');
+
+    // 1. Select Work category in composer and create a task
+    const categoryStrip = screen.getByRole('radiogroup', { name: /Task category/i });
+    fireEvent.click(within(categoryStrip).getByRole('radio', { name: 'Work' }));
+
+    const taskInput = screen.getByPlaceholderText(/Capture a Work task for today/i);
+    fireEvent.change(taskInput, { target: { value: 'Ship sprint metrics dashboard' } });
+    fireEvent.click(screen.getByLabelText('Add task'));
+
+    const todaySection = screen.getByRole('heading', { name: /^Today$/i }).closest('section')!;
+    expect(within(todaySection).getByText('Ship sprint metrics dashboard')).toBeInTheDocument();
+    expect(
+      within(todaySection).getByRole('button', {
+        name: /Change category for "Ship sprint metrics dashboard"/i,
+      })
+    ).toHaveTextContent('Work');
+
+    // 2. Edit the existing task's category inline from Work -> Health
+    fireEvent.click(
+      within(todaySection).getByRole('button', {
+        name: /Change category for "Ship sprint metrics dashboard"/i,
+      })
+    );
+    const editOptions = within(todaySection).getByRole('radiogroup', {
+      name: /Category options for "Ship sprint metrics dashboard"/i,
+    });
+    fireEvent.click(within(editOptions).getByRole('radio', { name: 'Health' }));
+
+    expect(
+      within(todaySection).getByRole('button', {
+        name: /Change category for "Ship sprint metrics dashboard"/i,
+      })
+    ).toHaveTextContent('Health');
+
+    // 3. Check off task -> verify Health category badge persists in Today's log
+    fireEvent.click(screen.getByLabelText('Complete "Ship sprint metrics dashboard"'));
+    clickTab('Today');
+    expect(screen.getByText('Ship sprint metrics dashboard')).toBeInTheDocument();
+    const logRow = screen.getByText('Ship sprint metrics dashboard').closest('.log-entry-row')!;
+    expect(within(logRow as HTMLElement).getByText('Health')).toBeInTheDocument();
+  });
 });

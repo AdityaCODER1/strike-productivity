@@ -52,6 +52,8 @@ import {
 import {
   buildDeterministicFallbackPlan,
   computeChapterVolatilityProfile,
+  getExamCompressionProfile,
+  rebalanceOverdueChaptersLogic,
   recordChapterRevisionLogic,
   selectRevisionCandidatesForPrompt,
 } from './revisionLogic';
@@ -339,6 +341,10 @@ interface StrikeContextValue {
     options?: { alsoLogToday?: boolean }
   ) => void;
   setChapterRevisionEnrolled: (chapterId: string, enrolled: boolean) => void;
+  rebalanceOverdueChapters: (spreadDays?: number) => {
+    rebalancedCount: number;
+    spreadDays: number;
+  };
 
   // Chapter Study Vault actions
   addVaultFileResource: (input: NewVaultFileInput) => Promise<VaultResource>;
@@ -403,6 +409,8 @@ function loadLocalJson<T>(key: string, fallback: T): T {
   }
 }
 
+const EXAM_DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
 function normalizeStudySettings(raw?: Partial<StudySettings> | null): StudySettings {
   const startRaw = Number(raw?.pyqYearStart);
   const endRaw = Number(raw?.pyqYearEnd);
@@ -418,12 +426,22 @@ function normalizeStudySettings(raw?: Partial<StudySettings> | null): StudySetti
   const revisionCoverageThreshold = Number.isFinite(threshRaw)
     ? Math.max(5, Math.min(100, Math.round(threshRaw)))
     : DEFAULT_REVISION_COVERAGE_THRESHOLD;
+  const targetExamDateKey =
+    typeof raw?.targetExamDateKey === 'string' && EXAM_DATE_KEY_RE.test(raw.targetExamDateKey.trim())
+      ? raw.targetExamDateKey.trim()
+      : undefined;
+  const targetExamLabel =
+    typeof raw?.targetExamLabel === 'string' && raw.targetExamLabel.trim()
+      ? raw.targetExamLabel.trim().slice(0, 32)
+      : undefined;
   return {
     showArchivedNcert: Boolean(raw?.showArchivedNcert),
     pyqYearStart: clampedStart,
     pyqYearEnd: clampedEnd,
     revisionModel,
     revisionCoverageThreshold,
+    ...(targetExamDateKey ? { targetExamDateKey } : {}),
+    ...(targetExamLabel ? { targetExamLabel } : {}),
   };
 }
 
@@ -1446,6 +1464,10 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
         }
 
+        const currentExamDateKey = normalizeStudySettings(
+          prefsRef.current.studySettings
+        ).targetExamDateKey;
+
         for (const chapterId of revisedChapterIds) {
           const chapter = getChapterById(chapterId);
           const existingProgress = workingProgress[chapterId];
@@ -1463,6 +1485,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             volatilityLevel: volatility?.level,
             confidence: 'okay',
             todayKey,
+            targetExamDateKey: currentExamDateKey,
             now,
           });
           workingProgress[chapterId] = nextProg;
@@ -2187,6 +2210,11 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           usedOfflineFallback = true;
         } else {
           const model = currentSettings.revisionModel || DEFAULT_REVISION_GEMINI_MODEL;
+          const examProfile = getExamCompressionProfile(
+            todayKey,
+            currentSettings.targetExamDateKey,
+            currentSettings.targetExamLabel
+          );
           generatedPlan = await generateDailyRevisionPlanWithGemini({
             apiKey,
             model,
@@ -2194,6 +2222,15 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             budget: activeBudget,
             candidates,
             subjectOnly: options?.subjectOnly,
+            ...(examProfile
+              ? {
+                  examCountdown: {
+                    label: examProfile.examLabel,
+                    daysUntilExam: examProfile.daysUntilExam,
+                    tier: examProfile.tier,
+                  },
+                }
+              : {}),
           });
           if (generatedPlan.items.length === 0) {
             generatedPlan = buildDeterministicFallbackPlan({
@@ -2278,12 +2315,17 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           })
         : null;
 
+      const currentExamDateKey = normalizeStudySettings(
+        prefsRef.current.studySettings
+      ).targetExamDateKey;
+
       const nextProgress = recordChapterRevisionLogic({
         chapterId: targetItem.chapterId,
         existing: existingProgress,
         volatilityLevel: volatility?.level,
         confidence,
         todayKey: dateKey,
+        targetExamDateKey: currentExamDateKey,
         now,
       });
 
@@ -2517,12 +2559,17 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         doubts: doubtsRef.current,
       });
 
+      const currentExamDateKey = normalizeStudySettings(
+        prefsRef.current.studySettings
+      ).targetExamDateKey;
+
       const nextProgress = recordChapterRevisionLogic({
         chapterId: chapter.id,
         existing: existingProgress,
         volatilityLevel: volatility.level,
         confidence,
         todayKey,
+        targetExamDateKey: currentExamDateKey,
         now,
       });
 
@@ -2587,6 +2634,45 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       );
     },
     [runRemote, showToast]
+  );
+
+  const rebalanceOverdueChapters = useCallback(
+    (spreadDays?: number): { rebalancedCount: number; spreadDays: number } => {
+      const currentSettings = normalizeStudySettings(prefsRef.current.studySettings);
+      const result = rebalanceOverdueChaptersLogic({
+        chapterProgress: chapterProgressRef.current,
+        logs: logsRef.current,
+        mistakes: mistakesRef.current,
+        doubts: doubtsRef.current,
+        todayKey,
+        includeArchived: currentSettings.showArchivedNcert,
+        threshold: currentSettings.revisionCoverageThreshold,
+        spreadDays,
+        targetExamDateKey: currentSettings.targetExamDateKey,
+        now: Date.now(),
+      });
+
+      if (result.rebalancedCount === 0) {
+        showToast('No overdue chapters to rebalance', 'info');
+        return { rebalancedCount: 0, spreadDays: 0 };
+      }
+
+      setChapterProgress(result.nextChapterProgress);
+      runRemote((db, uid) =>
+        syncBatchToRemote(db, uid, { upsertChapterProgress: result.changedStates })
+      );
+      showToast(
+        `Rebalanced ${result.rebalancedCount} overdue ${
+          result.rebalancedCount === 1 ? 'chapter' : 'chapters'
+        } across ${result.spreadDays} ${result.spreadDays === 1 ? 'day' : 'days'}`,
+        'success'
+      );
+      return {
+        rebalancedCount: result.rebalancedCount,
+        spreadDays: result.spreadDays,
+      };
+    },
+    [runRemote, showToast, todayKey]
   );
 
   // --- Chapter Study Vault Actions ---
@@ -2998,6 +3084,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             volatilityLevel: volatility?.level,
             confidence: conf,
             todayKey: dateKey,
+            targetExamDateKey: currentSettings.targetExamDateKey,
             now,
           });
           updatedProgressList.push(nextProg);
@@ -3622,6 +3709,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       sendRevisionItemToPlan,
       logManualChapterRevision,
       setChapterRevisionEnrolled,
+      rebalanceOverdueChapters,
       addVaultFileResource,
       addVaultLinkResource,
       reattachVaultFile,
@@ -3712,6 +3800,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       sendRevisionItemToPlan,
       logManualChapterRevision,
       setChapterRevisionEnrolled,
+      rebalanceOverdueChapters,
       addVaultFileResource,
       addVaultLinkResource,
       reattachVaultFile,

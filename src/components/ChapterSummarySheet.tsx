@@ -22,6 +22,7 @@ import {
 } from '../types/models';
 import { ChapterSummaryScope } from '../services/gemini';
 import { useStrike } from '../state/StrikeContext';
+import { RichMathMarkdown } from './RichMathMarkdown';
 
 interface ChapterSummarySheetProps {
   chapter: NcertChapter | null;
@@ -336,7 +337,9 @@ export const ChapterSummarySheet: React.FC<ChapterSummarySheetProps> = ({
           )}
 
           {cachedSummary ? (
-            <div className="doubt-ai-explanation-body">{cachedSummary}</div>
+            <div className="doubt-ai-explanation-body">
+              <RichMathMarkdown content={cachedSummary} />
+            </div>
           ) : (
             <div className="field-hint">
               {activeItemsCount === 0

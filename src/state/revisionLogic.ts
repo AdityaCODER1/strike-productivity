@@ -565,39 +565,128 @@ export function selectRevisionCandidatesForPrompt(params: {
   return candidates;
 }
 
+export type ExamCompressionTier = 'normal' | 'sprint' | 'final_month' | 'final_stretch';
+
+export interface ExamCompressionProfile {
+  tier: ExamCompressionTier;
+  daysUntilExam: number;
+  maxIntervalDays: number;
+  intervalMultiplier: number;
+  examLabel: string;
+  label: string;
+}
+
+const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Computes the exam-countdown compression tier and interval scaling for a target exam date.
+ * Returns null if targetExamDateKey is unset, invalid, or today/past (daysUntilExam <= 0).
+ */
+export function getExamCompressionProfile(
+  todayKey: string,
+  targetExamDateKey?: string,
+  targetExamLabel?: string
+): ExamCompressionProfile | null {
+  if (!targetExamDateKey || !DATE_KEY_PATTERN.test(targetExamDateKey)) {
+    return null;
+  }
+
+  const daysUntilExam = diffDaysBetweenDateKeys(todayKey, targetExamDateKey);
+  if (daysUntilExam <= 0) {
+    return null;
+  }
+
+  const examLabel = targetExamLabel?.trim() || 'Exam';
+
+  if (daysUntilExam > 60) {
+    return {
+      tier: 'normal',
+      daysUntilExam,
+      maxIntervalDays: 45,
+      intervalMultiplier: 1.0,
+      examLabel,
+      label: `${daysUntilExam}d to ${examLabel}`,
+    };
+  }
+  if (daysUntilExam >= 31) {
+    return {
+      tier: 'sprint',
+      daysUntilExam,
+      maxIntervalDays: 14,
+      intervalMultiplier: 0.75,
+      examLabel,
+      label: `${daysUntilExam}d left · Sprint`,
+    };
+  }
+  if (daysUntilExam >= 15) {
+    return {
+      tier: 'final_month',
+      daysUntilExam,
+      maxIntervalDays: 7,
+      intervalMultiplier: 0.55,
+      examLabel,
+      label: `${daysUntilExam}d left · Final Lap`,
+    };
+  }
+  return {
+    tier: 'final_stretch',
+    daysUntilExam,
+    maxIntervalDays: 4,
+    intervalMultiplier: 0.4,
+    examLabel,
+    label: `${daysUntilExam}d left · Final Stretch`,
+  };
+}
+
 /**
  * Computes the next spaced-repetition interval (in days) given prior revision state,
- * chapter volatility level, and recall confidence.
+ * chapter volatility level, recall confidence, and optional target exam date compression.
  */
 export function computeNextRevisionIntervalDays(params: {
   existing?: ChapterStudyState;
   volatilityLevel: ChapterVolatility;
   confidence: RevisionConfidence;
+  todayKey?: string;
+  targetExamDateKey?: string;
 }): number {
   const { existing, volatilityLevel, confidence } = params;
 
+  let intervalDays: number;
   if (confidence === 'shaky') {
-    return 2;
+    intervalDays = 2;
+  } else {
+    const currentCount = existing?.revisionCount ?? 0;
+    // R0 uses ladder[0] (1d) as its implied initial post-study window, so completing R1
+    // advances to ladder[1] (3d), R2 -> 7d, R3 -> 15d, R4+ -> 30d.
+    // If the prior revision was shaky, step gently to ladder[1] (3d) instead of jumping far ahead.
+    const ladderIndex =
+      existing?.lastConfidence === 'shaky'
+        ? 1
+        : Math.min(REVISION_INTERVAL_LADDER.length - 1, currentCount + 1);
+
+    const baseDays = REVISION_INTERVAL_LADDER[ladderIndex];
+    const multiplier = VOLATILITY_MULTIPLIER[volatilityLevel];
+
+    if (confidence === 'okay') {
+      intervalDays = Math.max(1, Math.min(35, Math.round(baseDays * multiplier)));
+    } else {
+      // 'solid'
+      intervalDays = Math.max(2, Math.min(45, Math.round(baseDays * multiplier * 1.4)));
+    }
   }
 
-  const currentCount = existing?.revisionCount ?? 0;
-  // R0 uses ladder[0] (1d) as its implied initial post-study window, so completing R1
-  // advances to ladder[1] (3d), R2 -> 7d, R3 -> 15d, R4+ -> 30d.
-  // If the prior revision was shaky, step gently to ladder[1] (3d) instead of jumping far ahead.
-  const ladderIndex =
-    existing?.lastConfidence === 'shaky'
-      ? 1
-      : Math.min(REVISION_INTERVAL_LADDER.length - 1, currentCount + 1);
-
-  const baseDays = REVISION_INTERVAL_LADDER[ladderIndex];
-  const multiplier = VOLATILITY_MULTIPLIER[volatilityLevel];
-
-  if (confidence === 'okay') {
-    return Math.max(1, Math.min(35, Math.round(baseDays * multiplier)));
+  if (params.targetExamDateKey) {
+    const profile = getExamCompressionProfile(
+      params.todayKey ?? toDateKey(),
+      params.targetExamDateKey
+    );
+    if (profile && profile.tier !== 'normal') {
+      const cap = Math.min(profile.maxIntervalDays, Math.max(1, profile.daysUntilExam - 1));
+      return Math.max(1, Math.min(cap, Math.round(intervalDays * profile.intervalMultiplier)));
+    }
   }
 
-  // 'solid'
-  return Math.max(2, Math.min(45, Math.round(baseDays * multiplier * 1.4)));
+  return intervalDays;
 }
 
 /**
@@ -609,6 +698,7 @@ export function recordChapterRevisionLogic(params: {
   volatilityLevel?: ChapterVolatility;
   confidence: RevisionConfidence;
   todayKey?: string;
+  targetExamDateKey?: string;
   now?: number;
 }): ChapterStudyState {
   const now = params.now ?? Date.now();
@@ -621,6 +711,8 @@ export function recordChapterRevisionLogic(params: {
     existing: params.existing,
     volatilityLevel,
     confidence: params.confidence,
+    todayKey,
+    targetExamDateKey: params.targetExamDateKey,
   });
 
   const nextDueDateKey = addDaysToDateKey(todayKey, nextIntervalDays);
@@ -638,6 +730,126 @@ export function recordChapterRevisionLogic(params: {
     revisionIntervalDays: nextIntervalDays,
     lastConfidence: params.confidence,
     updatedAt: now,
+  };
+}
+
+export interface RebalanceOverdueResult {
+  nextChapterProgress: Record<string, ChapterStudyState>;
+  changedStates: ChapterStudyState[];
+  rebalancedCount: number;
+  spreadDays: number;
+}
+
+/**
+ * Redistributes all overdue eligible chapters (both R1+ overdue and overdue R0 unrevised)
+ * across upcoming days starting at todayKey, interleaving PCB subjects while placing the
+ * most urgent chapters first and respecting an optional target exam date ceiling.
+ */
+export function rebalanceOverdueChaptersLogic(params: {
+  chapterProgress: Record<string, ChapterStudyState>;
+  logs: LogEntry[];
+  mistakes: MistakeItem[];
+  doubts: DoubtItem[];
+  todayKey: string;
+  includeArchived?: boolean;
+  threshold?: number;
+  spreadDays?: number;
+  targetExamDateKey?: string;
+  now?: number;
+}): RebalanceOverdueResult {
+  const now = params.now ?? Date.now();
+  const buckets = getRevisionScheduleBuckets({
+    chapterProgress: params.chapterProgress,
+    logs: params.logs,
+    mistakes: params.mistakes,
+    doubts: params.doubts,
+    todayKey: params.todayKey,
+    includeArchived: params.includeArchived,
+    threshold: params.threshold,
+  });
+
+  const overdue = buckets.overdue;
+  if (overdue.length === 0) {
+    return {
+      nextChapterProgress: params.chapterProgress,
+      changedStates: [],
+      rebalancedCount: 0,
+      spreadDays: 0,
+    };
+  }
+
+  let effectiveSpreadDays =
+    params.spreadDays !== undefined && Number.isFinite(params.spreadDays)
+      ? Math.max(1, Math.min(14, Math.round(params.spreadDays)))
+      : Math.min(7, Math.max(3, Math.ceil(overdue.length / 2)));
+
+  if (params.targetExamDateKey && DATE_KEY_PATTERN.test(params.targetExamDateKey)) {
+    const daysUntilExam = diffDaysBetweenDateKeys(params.todayKey, params.targetExamDateKey);
+    if (daysUntilExam > 1) {
+      effectiveSpreadDays = Math.min(effectiveSpreadDays, Math.max(2, daysUntilExam - 1));
+    } else if (daysUntilExam === 1) {
+      effectiveSpreadDays = 1;
+    }
+  }
+
+  // Group overdue items by subject (already sorted by urgencyScore desc within each subject)
+  const queuesBySubject = new Map<StudySubjectId, ChapterRevisionStatus[]>();
+  for (const status of overdue) {
+    const subj = status.chapter.subjectId;
+    const queue = queuesBySubject.get(subj);
+    if (queue) queue.push(status);
+    else queuesBySubject.set(subj, [status]);
+  }
+
+  // Round-robin interleave subjects, ordering each round by highest-urgency remaining head item
+  const interleaved: ChapterRevisionStatus[] = [];
+  while (interleaved.length < overdue.length) {
+    const activeSubjects = Array.from(queuesBySubject.entries())
+      .filter(([, q]) => q.length > 0)
+      .sort((a, b) => compareByUrgencyDesc(a[1][0], b[1][0]));
+
+    for (const [, queue] of activeSubjects) {
+      const next = queue.shift();
+      if (next) interleaved.push(next);
+    }
+  }
+
+  const nextChapterProgress: Record<string, ChapterStudyState> = { ...params.chapterProgress };
+  const changedStates: ChapterStudyState[] = [];
+
+  interleaved.forEach((status, index) => {
+    const dayOffset = Math.min(
+      effectiveSpreadDays - 1,
+      Math.floor((index * effectiveSpreadDays) / interleaved.length)
+    );
+    const nextDueDateKey = addDaysToDateKey(params.todayKey, dayOffset);
+    const existing = params.chapterProgress[status.chapter.id];
+
+    const updatedState: ChapterStudyState = existing
+      ? {
+          ...existing,
+          nextDueDateKey,
+          updatedAt: now,
+        }
+      : {
+          chapterId: status.chapter.id,
+          subjectId: status.chapter.subjectId,
+          coveragePercent: 0,
+          coverageSource: 'ai',
+          completedPyqYears: [],
+          nextDueDateKey,
+          updatedAt: now,
+        };
+
+    nextChapterProgress[status.chapter.id] = updatedState;
+    changedStates.push(updatedState);
+  });
+
+  return {
+    nextChapterProgress,
+    changedStates,
+    rebalancedCount: changedStates.length,
+    spreadDays: effectiveSpreadDays,
   };
 }
 

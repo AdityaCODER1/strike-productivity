@@ -4,9 +4,12 @@ import { ChapterStudyState, DoubtItem, LogEntry, MistakeItem } from '../../types
 import {
   buildDeterministicFallbackPlan,
   computeChapterVolatilityProfile,
+  computeNextRevisionIntervalDays,
   evaluateChapterRevisionStatus,
+  getExamCompressionProfile,
   getRevisionScheduleBuckets,
   isChapterEligibleForRevision,
+  rebalanceOverdueChaptersLogic,
   recordChapterRevisionLogic,
   selectRevisionCandidatesForPrompt,
 } from '../revisionLogic';
@@ -421,5 +424,233 @@ describe('revisionLogic', () => {
     const phyItem = fallbackPlan.items.find((i) => i.chapterId === 'phy-12-ray-optics')!;
     expect(phyItem.mode).toBe('mistake_patch');
     expect(phyItem.directive).toContain('Mirror m = -v/u');
+  });
+
+  it('computes exam compression profiles across all 4 tiers and compresses intervals before exam day', () => {
+    expect(getExamCompressionProfile(todayKey, undefined)).toBeNull();
+    expect(getExamCompressionProfile(todayKey, todayKey)).toBeNull();
+    expect(getExamCompressionProfile(todayKey, '2026-11-20')).toBeNull();
+
+    // >60d -> normal
+    const normal = getExamCompressionProfile(todayKey, '2027-05-02', 'NEET 2027');
+    expect(normal).toMatchObject({
+      tier: 'normal',
+      maxIntervalDays: 45,
+      intervalMultiplier: 1.0,
+      label: `${normal!.daysUntilExam}d to NEET 2027`,
+    });
+
+    // 31-60d -> sprint (45d)
+    const sprint = getExamCompressionProfile(todayKey, '2027-01-15', 'NEET 2027');
+    expect(sprint).toMatchObject({
+      tier: 'sprint',
+      daysUntilExam: 45,
+      maxIntervalDays: 14,
+      intervalMultiplier: 0.75,
+      label: '45d left · Sprint',
+    });
+
+    // 15-30d -> final_month (20d)
+    const finalMonth = getExamCompressionProfile(todayKey, '2026-12-21', 'NEET 2027');
+    expect(finalMonth).toMatchObject({
+      tier: 'final_month',
+      daysUntilExam: 20,
+      maxIntervalDays: 7,
+      intervalMultiplier: 0.55,
+      label: '20d left · Final Lap',
+    });
+
+    // 1-14d -> final_stretch (4d)
+    const finalStretch = getExamCompressionProfile(todayKey, '2026-12-05', 'NEET 2027');
+    expect(finalStretch).toMatchObject({
+      tier: 'final_stretch',
+      daysUntilExam: 4,
+      maxIntervalDays: 4,
+      intervalMultiplier: 0.4,
+      label: '4d left · Final Stretch',
+    });
+
+    // R4 solid normally gets 42d; with 20d to exam (final_month, max 7d) it must clamp to <= 7d
+    const r4Existing: ChapterStudyState = {
+      chapterId: 'phy-12-current-electricity',
+      subjectId: 'physics',
+      coveragePercent: 90,
+      coverageSource: 'manual',
+      completedPyqYears: [],
+      revisionCount: 4,
+      lastRevisedDateKey: '2026-11-10',
+      nextDueDateKey: todayKey,
+      revisionIntervalDays: 21,
+      lastConfidence: 'solid',
+      updatedAt: 1000,
+    };
+    const compressedFinalMonth = computeNextRevisionIntervalDays({
+      existing: r4Existing,
+      volatilityLevel: 'medium',
+      confidence: 'solid',
+      todayKey,
+      targetExamDateKey: '2026-12-21',
+    });
+    expect(compressedFinalMonth).toBe(7);
+
+    // With only 4 days until exam (Dec 5), interval must never land on or after Dec 5 (<= 3d)
+    const compressedBeforeExam = recordChapterRevisionLogic({
+      chapterId: 'phy-12-current-electricity',
+      existing: r4Existing,
+      volatilityLevel: 'medium',
+      confidence: 'solid',
+      todayKey,
+      targetExamDateKey: '2026-12-05',
+      now: 5000,
+    });
+    expect(compressedBeforeExam.revisionIntervalDays).toBeLessThanOrEqual(3);
+    expect(compressedBeforeExam.nextDueDateKey! < '2026-12-05').toBe(true);
+
+    // With 2 days until exam (Dec 3), interval clamps to 1d (Dec 2 < Dec 3)
+    const compressed2DaysLeft = computeNextRevisionIntervalDays({
+      existing: r4Existing,
+      volatilityLevel: 'low',
+      confidence: 'solid',
+      todayKey,
+      targetExamDateKey: '2026-12-03',
+    });
+    expect(compressed2DaysLeft).toBe(1);
+  });
+
+  it('rebalances overdue chapters across days with PCB interleaving, preserves existing study metadata, and respects exam ceiling', () => {
+    const chapterProgress: Record<string, ChapterStudyState> = {
+      'phy-12-ray-optics': {
+        chapterId: 'phy-12-ray-optics',
+        subjectId: 'physics',
+        coveragePercent: 80,
+        coverageSource: 'manual',
+        aiSummary: 'Keep this summary intact',
+        completedPyqYears: [2024, 2023],
+        revisionCount: 2,
+        lastRevisedDateKey: '2026-11-18',
+        nextDueDateKey: '2026-11-23',
+        revisionIntervalDays: 5,
+        lastConfidence: 'okay',
+        updatedAt: 1000,
+      },
+      'phy-12-wave-optics': {
+        chapterId: 'phy-12-wave-optics',
+        subjectId: 'physics',
+        coveragePercent: 60,
+        coverageSource: 'ai',
+        completedPyqYears: [2024],
+        revisionCount: 1,
+        lastRevisedDateKey: '2026-11-20',
+        nextDueDateKey: '2026-11-25',
+        revisionIntervalDays: 5,
+        lastConfidence: 'okay',
+        updatedAt: 1000,
+      },
+      'chem-12-electrochemistry': {
+        chapterId: 'chem-12-electrochemistry',
+        subjectId: 'chemistry',
+        coveragePercent: 70,
+        coverageSource: 'manual',
+        completedPyqYears: [2024, 2022],
+        revisionCount: 1,
+        lastRevisedDateKey: '2026-11-19',
+        nextDueDateKey: '2026-11-24',
+        revisionIntervalDays: 5,
+        lastConfidence: 'shaky',
+        updatedAt: 1000,
+      },
+      'bio-11-plant-kingdom': {
+        chapterId: 'bio-11-plant-kingdom',
+        subjectId: 'biology',
+        coveragePercent: 65,
+        coverageSource: 'manual',
+        completedPyqYears: [],
+        revisionCount: 1,
+        lastRevisedDateKey: '2026-11-21',
+        nextDueDateKey: '2026-11-26',
+        revisionIntervalDays: 5,
+        lastConfidence: 'okay',
+        updatedAt: 1000,
+      },
+      // Overdue R0 unrevised chapter (studied Nov 27 -> implied due Nov 28)
+      'chem-11-chemical-bonding': {
+        chapterId: 'chem-11-chemical-bonding',
+        subjectId: 'chemistry',
+        coveragePercent: 50,
+        coverageSource: 'manual',
+        completedPyqYears: [],
+        updatedAt: 1000,
+      },
+      // Fresh chapter due in future -> must NOT be touched
+      'bio-11-the-living-world': {
+        chapterId: 'bio-11-the-living-world',
+        subjectId: 'biology',
+        coveragePercent: 95,
+        coverageSource: 'manual',
+        completedPyqYears: [],
+        revisionCount: 3,
+        lastRevisedDateKey: '2026-11-30',
+        nextDueDateKey: '2026-12-18',
+        revisionIntervalDays: 18,
+        lastConfidence: 'solid',
+        updatedAt: 1000,
+      },
+    };
+
+    const logs: LogEntry[] = [
+      {
+        id: 'log_r0_cb',
+        dateKey: '2026-11-27',
+        title: 'Studied VSEPR hybridization',
+        category: 'Learning',
+        subjectId: 'chemistry',
+        chapterId: 'chem-11-chemical-bonding',
+        source: 'manual',
+        linkedTaskId: null,
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+    ];
+
+    // Exam is 4 days away (Dec 5) -> requested 7d spread must clamp to max 3d (Dec 1, 2, 3 < Dec 5)
+    const res = rebalanceOverdueChaptersLogic({
+      chapterProgress,
+      logs,
+      mistakes: [],
+      doubts: [],
+      todayKey,
+      spreadDays: 7,
+      targetExamDateKey: '2026-12-05',
+      now: 9999,
+    });
+
+    expect(res.rebalancedCount).toBe(5);
+    expect(res.spreadDays).toBe(3);
+    expect(res.changedStates).toHaveLength(5);
+
+    // Non-overdue chapter untouched
+    expect(res.nextChapterProgress['bio-11-the-living-world'].nextDueDateKey).toBe('2026-12-18');
+    expect(res.nextChapterProgress['bio-11-the-living-world'].updatedAt).toBe(1000);
+
+    // Preserved metadata on rebalanced chapter
+    const rayOptics = res.nextChapterProgress['phy-12-ray-optics'];
+    expect(rayOptics.revisionCount).toBe(2);
+    expect(rayOptics.lastRevisedDateKey).toBe('2026-11-18');
+    expect(rayOptics.coveragePercent).toBe(80);
+    expect(rayOptics.completedPyqYears).toEqual([2024, 2023]);
+    expect(rayOptics.aiSummary).toBe('Keep this summary intact');
+
+    // All rebalanced due dates are >= todayKey and strictly < targetExamDateKey
+    for (const st of res.changedStates) {
+      expect(st.nextDueDateKey! >= todayKey).toBe(true);
+      expect(st.nextDueDateKey! < '2026-12-05').toBe(true);
+    }
+
+    // Day 0 (todayKey) should have interleaved distinct subjects
+    const day0Subjects = res.changedStates
+      .filter((s) => s.nextDueDateKey === todayKey)
+      .map((s) => s.subjectId);
+    expect(day0Subjects.length).toBeGreaterThanOrEqual(1);
+    expect(new Set(day0Subjects).size).toBe(day0Subjects.length);
   });
 });

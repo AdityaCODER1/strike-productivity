@@ -13,6 +13,7 @@ import { DoubtItem } from '../types/models';
 import { getChapterById, getSubjectMeta } from '../data/ncertCatalog';
 import { useStrike } from '../state/StrikeContext';
 import { ChapterPickerControl } from './ChapterPickerControl';
+import { RichMathMarkdown } from './RichMathMarkdown';
 
 interface DoubtDetailSheetProps {
   doubt: DoubtItem | null;
@@ -296,7 +297,9 @@ export const DoubtDetailSheet: React.FC<DoubtDetailSheetProps> = ({
                 <Sparkles size={12} />
                 Gemini Explanation
               </div>
-              <div className="doubt-ai-explanation-body">{doubt.aiExplanation}</div>
+              <div className="doubt-ai-explanation-body">
+                <RichMathMarkdown content={doubt.aiExplanation} />
+              </div>
             </div>
           )}
         </div>

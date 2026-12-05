@@ -194,13 +194,27 @@ async function callGeminiGenerateContent(options: {
 
   const data = (await response.json()) as {
     candidates?: Array<{
-      content?: { parts?: Array<{ text?: string }> };
+      finishReason?: string;
+      content?: { parts?: Array<{ text?: string; thought?: boolean }> };
     }>;
   };
 
-  const textPart = data.candidates?.[0]?.content?.parts?.find((p) => typeof p.text === 'string')?.text;
+  const candidate = data.candidates?.[0];
+  const partsList = candidate?.content?.parts ?? [];
+  const nonThoughtTexts = partsList
+    .filter((p) => !p.thought && typeof p.text === 'string')
+    .map((p) => p.text as string);
+  const allTexts = partsList
+    .filter((p) => typeof p.text === 'string')
+    .map((p) => p.text as string);
+  const textPart = nonThoughtTexts.join('').trim() || allTexts.join('').trim();
+
   if (!textPart) {
     throw new Error('Gemini returned an empty response. Please try again.');
+  }
+
+  if (candidate?.finishReason === 'MAX_TOKENS' && !options.responseSchema) {
+    return `${textPart}\n\n_(Response reached output limit — tap Regenerate if cut off)_`;
   }
 
   return textPart;
@@ -963,11 +977,11 @@ export async function explainDoubtWithGemini(options: {
     `Doubt Title: ${options.title}`,
     `Question / Doubt:\n${options.questionText}`,
     '',
-    'Provide a structured, concise explanation:',
+    'Provide a structured, complete explanation:',
     '1. Key NCERT concept / formula',
     '2. Step-by-step reasoning / calculation',
     '3. Final answer & 1-line exam takeaway to avoid future mistakes.',
-    'Keep formatting clean plain text / light markdown without raw LaTeX delimiters.',
+    'Format cleanly using Markdown (**bold** for key terms, bullet or numbered steps, concise headings) and standard LaTeX math ($...$ for inline formulas, variables, units, or chemical equations and $$...$$ for key display equations).',
   ].join('\n');
 
   const parts: GeminiPart[] = [{ text: prompt }];
@@ -981,6 +995,7 @@ export async function explainDoubtWithGemini(options: {
     model: options.model,
     parts,
     temperature: 0.25,
+    maxOutputTokens: 8192,
     fetchImpl: options.fetchImpl,
   });
 
@@ -1151,7 +1166,7 @@ export async function summarizeChapterItemsWithGemini(options: {
       '1. Top Weak Spots & Patterns (call out recurring error types & repeated mistakes first)',
       '2. Must-Remember Rules, Formulas & NCERT Traps (short scannable bullet points)',
       '3. Quick Pre-Exam Check (1–2 concrete things to double-check before solving this chapter)',
-      'Keep it compact, scannable plain text / simple bullets without raw LaTeX delimiters.',
+      'Format cleanly using Markdown (**bold**, scannable bullets, concise headings) and standard LaTeX math ($...$ inline and $$...$$ display) for key formulas and chemical equations.',
       '',
       'CHAPTER_MISTAKES:',
       formatted,
@@ -1162,6 +1177,7 @@ export async function summarizeChapterItemsWithGemini(options: {
       model: options.model,
       parts: [{ text: prompt }],
       temperature: 0.25,
+      maxOutputTokens: 8192,
       fetchImpl: options.fetchImpl,
     });
 
@@ -1195,7 +1211,7 @@ export async function summarizeChapterItemsWithGemini(options: {
     '1. Core Confusion Themes (group related conceptual gaps across these doubts)',
     '2. Key Clarifications & Takeaways (clear NCERT rules/formulas resolving the tricky spots)',
     '3. Still-Open Focus (what to review next if any doubts remain open)',
-    'Keep it compact, scannable plain text / simple bullets without raw LaTeX delimiters.',
+    'Format cleanly using Markdown (**bold**, scannable bullets, concise headings) and standard LaTeX math ($...$ inline and $$...$$ display) for key formulas and chemical equations.',
     '',
     'CHAPTER_DOUBTS:',
     formatted,
@@ -1206,6 +1222,7 @@ export async function summarizeChapterItemsWithGemini(options: {
     model: options.model,
     parts: [{ text: prompt }],
     temperature: 0.25,
+    maxOutputTokens: 8192,
     fetchImpl: options.fetchImpl,
   });
 
@@ -1219,6 +1236,11 @@ export interface DailyRevisionPlanRequestOptions {
   budget: RevisionBudgetPreset;
   candidates: RevisionPromptCandidate[];
   subjectOnly?: StudySubjectId;
+  examCountdown?: {
+    label: string;
+    daysUntilExam: number;
+    tier: string;
+  };
   fetchImpl?: typeof fetch;
 }
 
@@ -1463,9 +1485,17 @@ export async function generateDailyRevisionPlanWithGemini(
     })
     .join('\n');
 
+  const examLine =
+    options.examCountdown &&
+    options.examCountdown.daysUntilExam > 0 &&
+    options.examCountdown.daysUntilExam <= 60
+      ? `TARGET_EXAM: ${options.examCountdown.label} (${options.examCountdown.daysUntilExam} days left, tier: ${options.examCountdown.tier}) — prioritize high-yield recall, rapid formula/trap checks, and exam-readiness.`
+      : null;
+
   const prompt = [
     `You are Strike's NCERT Class 11/12 & NEET PCB Revision Coach generating a concrete daily revision checklist for ${options.dateKey}.`,
     `Selected budget: ${REVISION_BUDGET_META[options.budget].label}.`,
+    ...(examLine ? [examLine] : []),
     'Rules:',
     `1. ${budgetGuidance}`,
     '2. ONLY use exact chapterId values listed in ELIGIBLE_CHAPTERS below, and match subjectId accurately.',

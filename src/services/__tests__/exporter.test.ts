@@ -428,4 +428,53 @@ describe('exporter service', () => {
     expect(md).toContain('**[PDF]** NCERT Ray Optics Complete PDF `NCERT PDF`');
     expect(md).toContain('**[Link]** Plant Kingdom Algae Table Drive Link `Volatile Facts`');
   });
+
+  it('round-trips targetExamDateKey and targetExamLabel in Backup v4 JSON and Markdown export', () => {
+    const extras = {
+      chapterProgress: {
+        'phy-12-ray-optics': {
+          chapterId: 'phy-12-ray-optics',
+          subjectId: 'physics' as const,
+          coveragePercent: 80,
+          coverageSource: 'manual' as const,
+          completedPyqYears: [2024],
+          revisionCount: 1,
+          lastRevisedDateKey: '2026-11-20',
+          nextDueDateKey: '2026-11-25',
+          revisionIntervalDays: 5,
+          lastConfidence: 'okay' as const,
+          updatedAt: 15000,
+        },
+      },
+      studySettings: {
+        showArchivedNcert: false,
+        pyqYearStart: 2013,
+        pyqYearEnd: 2026,
+        targetExamDateKey: '2027-05-02',
+        targetExamLabel: 'NEET 2027',
+      },
+    };
+
+    const json = serializeToJson(
+      sampleTasks,
+      sampleLogs,
+      DEFAULT_CATEGORIES,
+      new Date(2026, 10, 23, 12, 0, 0),
+      extras
+    );
+    const restored = parseImportJson(json);
+
+    expect(restored.version).toBe(4);
+    expect(restored.studySettings?.targetExamDateKey).toBe('2027-05-02');
+    expect(restored.studySettings?.targetExamLabel).toBe('NEET 2027');
+
+    const md = serializeToMarkdown(
+      sampleTasks,
+      sampleLogs,
+      new Date(2026, 10, 23, 12, 0, 0),
+      extras
+    );
+    expect(md).toContain('## Revision Tracker');
+    expect(md).toContain('Target Exam: NEET 2027 (2027-05-02)');
+  });
 });

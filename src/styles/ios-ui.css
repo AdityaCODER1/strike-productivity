@@ -1383,6 +1383,13 @@ button {
   font-weight: 550;
   color: var(--text-secondary);
   max-width: 100%;
+  min-width: 0;
+}
+
+.study-chapter-chip > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Doubts Composer & Review */
@@ -1458,8 +1465,139 @@ button {
   font-size: 13.5px;
   line-height: 1.55;
   color: var(--text-primary);
-  white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* Safe Rich Markdown + KaTeX OLED Dark Styles */
+.rich-markdown {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13.5px;
+  line-height: 1.58;
+  color: var(--text-primary);
+  word-break: break-word;
+  min-width: 0;
+}
+
+.rich-markdown p {
+  margin: 0;
+}
+
+.rich-markdown h1,
+.rich-markdown h2,
+.rich-markdown h3,
+.rich-markdown h4 {
+  margin: 4px 0 0;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.rich-markdown h1 {
+  font-size: 16px;
+}
+
+.rich-markdown h2 {
+  font-size: 15px;
+}
+
+.rich-markdown h3,
+.rich-markdown h4 {
+  font-size: 14px;
+  color: #a8d5ff;
+}
+
+.rich-markdown strong {
+  font-weight: 680;
+  color: #ffffff;
+}
+
+.rich-markdown em {
+  color: var(--text-secondary);
+}
+
+.rich-markdown ul,
+.rich-markdown ol {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.rich-markdown li {
+  padding-left: 2px;
+}
+
+.rich-markdown li > p {
+  margin: 0;
+}
+
+.rich-markdown code {
+  font-family: var(--font-mono);
+  font-size: 12.2px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  padding: 1px 5px;
+  color: #9dd1ff;
+}
+
+.rich-markdown pre {
+  margin: 2px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #111113;
+  border: 1px solid var(--border-hairline);
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.rich-markdown pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #d6e4f0;
+}
+
+.rich-markdown blockquote {
+  margin: 2px 0;
+  padding: 4px 10px;
+  border-left: 3px solid var(--accent-blue);
+  color: var(--text-secondary);
+  background: rgba(10, 132, 255, 0.08);
+  border-radius: 0 8px 8px 0;
+}
+
+.rich-markdown hr {
+  border: none;
+  border-top: 1px solid var(--border-hairline);
+  margin: 4px 0;
+}
+
+.rich-markdown .katex {
+  color: var(--text-primary);
+  font-size: 1.03em;
+}
+
+.rich-markdown .katex-display {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--border-hairline);
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+}
+
+.rich-markdown .katex-display > .katex {
+  display: inline-block;
+  text-align: center;
+  min-width: 100%;
 }
 
 /* Compact 5-item segmented control for Study sub-tabs */
@@ -2079,6 +2217,156 @@ button {
   border: none;
   background: #141416;
   display: block;
+}
+
+/* Plan Category Picker & Inline Row Category Editor */
+.plan-task-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.plan-task-row-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.task-category-strip {
+  padding: 2px 0;
+  gap: 6px;
+}
+
+.filter-pill--compact {
+  padding: 5px 10px;
+  font-size: 12px;
+  gap: 5px;
+}
+
+.task-category-trigger {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-pill);
+  transition: transform 0.12s var(--ease-spring), opacity 0.15s ease;
+}
+
+.task-category-trigger:active {
+  transform: scale(0.95);
+}
+
+.task-category-trigger--open {
+  outline: 1.5px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.task-tag-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px dashed var(--border-subtle);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.task-category-trigger:hover .task-tag-placeholder {
+  color: var(--text-secondary);
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.task-category-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 14px;
+  background: var(--bg-elevated-2);
+  border: 1px solid var(--border-hairline);
+}
+
+/* Revision Phase 3: Target Exam Countdown Pill & Overdue Rebalance Banner */
+.exam-countdown-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 13px;
+  border-radius: 15px;
+  font-size: 12.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid transparent;
+}
+
+.exam-countdown-pill--blue {
+  background: var(--accent-blue-soft);
+  border-color: rgba(10, 132, 255, 0.28);
+  color: #7cc0ff;
+}
+
+.exam-countdown-pill--amber {
+  background: var(--accent-amber-soft);
+  border-color: rgba(255, 159, 10, 0.32);
+  color: #ffc266;
+}
+
+.exam-countdown-pill--coral {
+  background: var(--accent-coral-soft);
+  border-color: rgba(255, 69, 58, 0.34);
+  color: #ff827a;
+}
+
+.exam-countdown-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.exam-countdown-meta {
+  font-size: 11.5px;
+  font-weight: 600;
+  opacity: 0.85;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rebalance-banner {
+  background: var(--bg-elevated-1);
+  border: 1px solid rgba(255, 69, 58, 0.28);
+  border-radius: 18px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--inner-specular);
+}
+
+.rebalance-banner-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.rebalance-confirm-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px 11px;
+  border-radius: 14px;
+  background: var(--bg-elevated-2);
+  border: 1px solid var(--border-hairline);
+}
+
+.rebalance-spread-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 /* Desktop framing refinement */

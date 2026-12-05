@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  CalendarClock,
   Check,
   Cloud,
   CloudOff,
@@ -17,6 +18,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { useStrike } from '../state/StrikeContext';
 import {
@@ -120,12 +122,19 @@ export const SettingsView: React.FC = () => {
   const [newCategoryName, setNewCategoryName] = useState('');
   const [newCategoryColor, setNewCategoryColor] = useState<CategoryColorToken>('blue');
 
+  // Study & NCERT Target Exam label draft (preserves mid-typing spaces smoothly)
+  const [examLabelDraft, setExamLabelDraft] = useState(studySettings.targetExamLabel ?? '');
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Keep API key draft synchronized if cloud prefs hydrate
   React.useEffect(() => {
     setApiKeyDraft(preferences.geminiApiKey);
   }, [preferences.geminiApiKey]);
+
+  React.useEffect(() => {
+    setExamLabelDraft(studySettings.targetExamLabel ?? '');
+  }, [studySettings.targetExamLabel]);
 
   React.useEffect(() => {
     if (PRESET_IDS.has(preferences.geminiModel)) {
@@ -442,6 +451,74 @@ export const SettingsView: React.FC = () => {
             </button>
           </div>
         </form>
+      </section>
+
+      {/* Study & NCERT: Target Exam Countdown Mode */}
+      <section className="ios-card" aria-labelledby="settings-study-heading">
+        <div className="row-between">
+          <h2 id="settings-study-heading" className="ios-group-title row-gap">
+            <CalendarClock size={14} />
+            Study &amp; NCERT
+          </h2>
+          <span className="log-meta-note">
+            {studySettings.targetExamDateKey ? 'Countdown active' : 'Optional'}
+          </span>
+        </div>
+
+        <div className="stack-md">
+          <div className="field-label">
+            <label htmlFor="settings-target-exam-date">Target Exam Date</label>
+            <div className="row-gap">
+              <input
+                id="settings-target-exam-date"
+                type="date"
+                aria-label="Target Exam Date"
+                className="ios-input"
+                value={studySettings.targetExamDateKey ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value.trim();
+                  updateStudySettings({ targetExamDateKey: val || undefined });
+                }}
+              />
+              {studySettings.targetExamDateKey && (
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  aria-label="Clear Target Exam Date"
+                  onClick={() => {
+                    updateStudySettings({ targetExamDateKey: undefined });
+                    showToast('Cleared target exam date', 'info');
+                  }}
+                >
+                  <X size={14} />
+                  Clear
+                </button>
+              )}
+            </div>
+            <span className="field-hint">
+              Automatically compresses spaced-repetition intervals within 60 days of your exam so
+              every tracked chapter gets another pass before exam day.
+            </span>
+          </div>
+
+          <div className="field-label">
+            <label htmlFor="settings-target-exam-label">Target Exam Label</label>
+            <input
+              id="settings-target-exam-label"
+              type="text"
+              aria-label="Target Exam Label"
+              className="ios-input"
+              placeholder="e.g. NEET 2027"
+              maxLength={32}
+              value={examLabelDraft}
+              onChange={(e) => {
+                const raw = e.target.value.slice(0, 32);
+                setExamLabelDraft(raw);
+                updateStudySettings({ targetExamLabel: raw.trim() || undefined });
+              }}
+            />
+          </div>
+        </div>
       </section>
 
       {/* 2. Firebase Cloud Sync & Login */}

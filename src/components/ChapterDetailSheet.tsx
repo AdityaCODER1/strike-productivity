@@ -154,16 +154,22 @@ export const ChapterDetailSheet: React.FC<ChapterDetailSheetProps> = ({
     existing: progress,
     volatilityLevel,
     confidence: 'shaky',
+    todayKey,
+    targetExamDateKey: studySettings.targetExamDateKey,
   });
   const okayDays = computeNextRevisionIntervalDays({
     existing: progress,
     volatilityLevel,
     confidence: 'okay',
+    todayKey,
+    targetExamDateKey: studySettings.targetExamDateKey,
   });
   const solidDays = computeNextRevisionIntervalDays({
     existing: progress,
     volatilityLevel,
     confidence: 'solid',
+    todayKey,
+    targetExamDateKey: studySettings.targetExamDateKey,
   });
 
   const handleQuickAdd = (e: React.FormEvent) => {

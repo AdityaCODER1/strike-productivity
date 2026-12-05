@@ -136,6 +136,8 @@ export interface StudySettings {
   pyqYearEnd: number;
   revisionModel?: string;
   revisionCoverageThreshold?: number;
+  targetExamDateKey?: string;
+  targetExamLabel?: string;
 }
 
 export const DEFAULT_STUDY_SETTINGS: StudySettings = {

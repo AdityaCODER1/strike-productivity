@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
-  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
@@ -10,9 +9,10 @@ import {
   Plus,
   Sun,
   Sunrise,
+  Tag,
   Trash2,
 } from 'lucide-react';
-import { StudySubjectId } from '../data/ncertCatalog';
+import { StudySubjectId, isStudyTaggedCategory } from '../data/ncertCatalog';
 import { useStrike } from '../state/StrikeContext';
 import { TaskBucket, TaskItem, formatTaskBucketLabel } from '../types/models';
 import { formatShortWeekdayDate } from '../utils/date';
@@ -56,14 +56,16 @@ export const PlanView: React.FC = () => {
 
   const [draftTitle, setDraftTitle] = useState('');
   const [draftBucket, setDraftBucket] = useState<TaskBucket>('today');
-  const [tagAsLearning, setTagAsLearning] = useState(false);
+  const [selectedCategory, setSelectedCategory] = useState<string | undefined>(undefined);
   const [draftSubjectId, setDraftSubjectId] = useState<StudySubjectId | undefined>(undefined);
   const [draftChapterId, setDraftChapterId] = useState<string | undefined>(undefined);
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
+  const [editingCategoryTaskId, setEditingCategoryTaskId] = useState<string | null>(null);
   const [showCompletedToday, setShowCompletedToday] = useState(true);
 
   const tomorrowDateLabel = useMemo(() => formatShortWeekdayDate(tomorrowKey), [tomorrowKey]);
+  const isComposerStudyCategory = isStudyTaggedCategory(selectedCategory);
 
   const { todayOpen, tomorrowOpen, laterOpen, completedToday } = useMemo(() => {
     const tOpen: TaskItem[] = [];
@@ -94,16 +96,29 @@ export const PlanView: React.FC = () => {
     };
   }, [tasks, todayKey]);
 
+  const handleSelectComposerCategory = (nextCategory: string | undefined) => {
+    const resolved = selectedCategory === nextCategory ? undefined : nextCategory;
+    setSelectedCategory(resolved);
+    if (!isStudyTaggedCategory(resolved)) {
+      setDraftSubjectId(undefined);
+      setDraftChapterId(undefined);
+    }
+  };
+
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
     if (!draftTitle.trim()) return;
+    const isStudy = isStudyTaggedCategory(selectedCategory);
     addTask(
       draftTitle,
       draftBucket,
-      tagAsLearning ? 'Learning' : undefined,
-      tagAsLearning ? { subjectId: draftSubjectId, chapterId: draftChapterId } : undefined
+      selectedCategory,
+      isStudy ? { subjectId: draftSubjectId, chapterId: draftChapterId } : undefined
     );
     setDraftTitle('');
+    setSelectedCategory(undefined);
+    setDraftSubjectId(undefined);
+    setDraftChapterId(undefined);
   };
 
   const beginEdit = (task: TaskItem) => {
@@ -119,10 +134,24 @@ export const PlanView: React.FC = () => {
     setEditingTitle('');
   };
 
-  const composerPlaceholder = tagAsLearning
+  const handleUpdateTaskCategory = (task: TaskItem, nextCategory: string | undefined) => {
+    const keepStudy = isStudyTaggedCategory(nextCategory);
+    updateTask(task.id, {
+      category: nextCategory,
+      subjectId: keepStudy ? task.subjectId : undefined,
+      chapterId: keepStudy ? task.chapterId : undefined,
+    });
+    if (!keepStudy) {
+      setEditingCategoryTaskId(null);
+    }
+  };
+
+  const composerPlaceholder = selectedCategory
     ? draftBucket === 'tomorrow'
-      ? 'Capture a Learning study task for tomorrow…'
-      : 'Capture a Learning study task…'
+      ? `Capture a ${selectedCategory} task for tomorrow…`
+      : draftBucket === 'later'
+      ? `Capture a ${selectedCategory} task for later…`
+      : `Capture a ${selectedCategory} task for today…`
     : draftBucket === 'today'
     ? 'Capture a task for today…'
     : draftBucket === 'tomorrow'
@@ -131,85 +160,181 @@ export const PlanView: React.FC = () => {
 
   const renderTaskRow = (task: TaskItem) => {
     const isEditing = editingTaskId === task.id;
+    const isEditingCategory = !task.completed && editingCategoryTaskId === task.id;
     const moveTargets = ROW_MOVE_TARGETS[task.bucket];
+    const isTaskStudyCat = isStudyTaggedCategory(task.category);
 
     return (
-      <div key={task.id} className="ios-row">
-        <button
-          type="button"
-          className={`ios-checkbox ${task.completed ? 'ios-checkbox--checked' : ''}`}
-          aria-label={task.completed ? `Mark "${task.title}" incomplete` : `Complete "${task.title}"`}
-          aria-pressed={task.completed}
-          onClick={() => toggleTaskCompletion(task.id)}
-        >
-          {task.completed && <Check size={14} strokeWidth={3} />}
-        </button>
-
-        <div className="task-body">
-          {isEditing ? (
-            <input
-              type="text"
-              className="ios-input"
-              style={{ padding: '7px 10px', fontSize: 15 }}
-              value={editingTitle}
-              autoFocus
-              onChange={(e) => setEditingTitle(e.target.value)}
-              onBlur={() => commitEdit(task.id)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitEdit(task.id);
-                if (e.key === 'Escape') setEditingTaskId(null);
-              }}
-            />
-          ) : (
-            <button
-              type="button"
-              className={`task-title ${task.completed ? 'task-title--done' : ''}`}
-              onClick={() => !task.completed && beginEdit(task)}
-            >
-              {task.title}
-            </button>
-          )}
-
-          {(task.category || task.chapterId || task.subjectId) && (
-            <div className="task-meta" style={{ flexWrap: 'wrap', gap: 6 }}>
-              {task.category && (
-                <CategoryBadge name={task.category} categories={preferences.categories} />
-              )}
-              {(task.chapterId || task.subjectId) && (
-                <ChapterTagChip chapterId={task.chapterId} subjectId={task.subjectId} />
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="task-actions">
-          {!task.completed &&
-            moveTargets.map(({ target, shortLabel, direction }) => {
-              const targetLabel = formatTaskBucketLabel(target);
-              return (
-                <button
-                  key={target}
-                  type="button"
-                  className="bucket-chip bucket-chip--compact"
-                  title={`Move to ${targetLabel}`}
-                  aria-label={`Move "${task.title}" to ${targetLabel}`}
-                  onClick={() => moveTaskBucket(task.id, target)}
-                >
-                  {direction === 'up' ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
-                  {shortLabel}
-                </button>
-              );
-            })}
-
+      <div key={task.id} className="ios-row plan-task-row">
+        <div className="plan-task-row-main">
           <button
             type="button"
-            className="icon-btn icon-btn--danger"
-            aria-label={`Delete "${task.title}"`}
-            onClick={() => deleteTask(task.id)}
+            className={`ios-checkbox ${task.completed ? 'ios-checkbox--checked' : ''}`}
+            aria-label={task.completed ? `Mark "${task.title}" incomplete` : `Complete "${task.title}"`}
+            aria-pressed={task.completed}
+            onClick={() => toggleTaskCompletion(task.id)}
           >
-            <Trash2 size={15} />
+            {task.completed && <Check size={14} strokeWidth={3} />}
           </button>
+
+          <div className="task-body">
+            {isEditing ? (
+              <input
+                type="text"
+                className="ios-input"
+                style={{ padding: '7px 10px', fontSize: 15 }}
+                value={editingTitle}
+                autoFocus
+                onChange={(e) => setEditingTitle(e.target.value)}
+                onBlur={() => commitEdit(task.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitEdit(task.id);
+                  if (e.key === 'Escape') setEditingTaskId(null);
+                }}
+              />
+            ) : (
+              <button
+                type="button"
+                className={`task-title ${task.completed ? 'task-title--done' : ''}`}
+                onClick={() => !task.completed && beginEdit(task)}
+              >
+                {task.title}
+              </button>
+            )}
+
+            {(!task.completed || task.category || task.chapterId || task.subjectId) && (
+              <div className="task-meta" style={{ flexWrap: 'wrap', gap: 6 }}>
+                {!task.completed ? (
+                  <button
+                    type="button"
+                    className={`task-category-trigger ${
+                      task.category ? 'task-category-trigger--assigned' : ''
+                    } ${isEditingCategory ? 'task-category-trigger--open' : ''}`}
+                    aria-label={
+                      task.category
+                        ? `Change category for "${task.title}"`
+                        : `Set category for "${task.title}"`
+                    }
+                    aria-expanded={isEditingCategory}
+                    onClick={() =>
+                      setEditingCategoryTaskId((curr) => (curr === task.id ? null : task.id))
+                    }
+                  >
+                    {task.category ? (
+                      <CategoryBadge name={task.category} categories={preferences.categories} />
+                    ) : (
+                      <span className="task-tag-placeholder">
+                        <Tag size={10} />
+                        Tag
+                      </span>
+                    )}
+                  </button>
+                ) : (
+                  task.category && (
+                    <CategoryBadge name={task.category} categories={preferences.categories} />
+                  )
+                )}
+                {(task.chapterId || task.subjectId) && (
+                  <ChapterTagChip chapterId={task.chapterId} subjectId={task.subjectId} />
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="task-actions">
+            {!task.completed &&
+              moveTargets.map(({ target, shortLabel, direction }) => {
+                const targetLabel = formatTaskBucketLabel(target);
+                return (
+                  <button
+                    key={target}
+                    type="button"
+                    className="bucket-chip bucket-chip--compact"
+                    title={`Move to ${targetLabel}`}
+                    aria-label={`Move "${task.title}" to ${targetLabel}`}
+                    onClick={() => moveTaskBucket(task.id, target)}
+                  >
+                    {direction === 'up' ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+                    {shortLabel}
+                  </button>
+                );
+              })}
+
+            <button
+              type="button"
+              className="icon-btn icon-btn--danger"
+              aria-label={`Delete "${task.title}"`}
+              onClick={() => deleteTask(task.id)}
+            >
+              <Trash2 size={15} />
+            </button>
+          </div>
         </div>
+
+        {isEditingCategory && (
+          <div
+            className="task-category-editor"
+            role="region"
+            aria-label={`Edit category for "${task.title}"`}
+          >
+            <div className="row-between" style={{ gap: 8 }}>
+              <span className="log-meta-note">Category</span>
+              <button
+                type="button"
+                className="log-meta-note"
+                style={{ color: 'var(--accent-blue)', fontWeight: 600 }}
+                onClick={() => setEditingCategoryTaskId(null)}
+              >
+                Done
+              </button>
+            </div>
+            <div className="filter-strip task-category-strip" role="radiogroup" aria-label={`Category options for "${task.title}"`}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={!task.category}
+                className={`filter-pill filter-pill--compact ${
+                  !task.category ? 'filter-pill--active' : ''
+                }`}
+                onClick={() => handleUpdateTaskCategory(task, undefined)}
+              >
+                None
+              </button>
+              {preferences.categories.map((cat) => {
+                const active = task.category === cat.name;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={`filter-pill filter-pill--compact ${
+                      active ? 'filter-pill--active' : ''
+                    }`}
+                    onClick={() => handleUpdateTaskCategory(task, cat.name)}
+                  >
+                    <span
+                      className={`cat-dot cat-swatch--${cat.colorToken}`}
+                      style={active ? { background: '#ffffff' } : undefined}
+                    />
+                    {cat.name}
+                  </button>
+                );
+              })}
+            </div>
+            {isTaskStudyCat && (
+              <ChapterPickerControl
+                subjectId={task.subjectId}
+                chapterId={task.chapterId}
+                includeArchived={studySettings.showArchivedNcert}
+                compact
+                onChange={({ subjectId: nextSub, chapterId: nextChap }) => {
+                  updateTask(task.id, { subjectId: nextSub, chapterId: nextChap });
+                }}
+              />
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -301,18 +426,49 @@ export const PlanView: React.FC = () => {
               Later
             </button>
           </div>
-          <button
-            type="button"
-            className={`filter-pill ${tagAsLearning ? 'filter-pill--active' : ''}`}
-            aria-pressed={tagAsLearning}
-            onClick={() => setTagAsLearning((v) => !v)}
-          >
-            <BookOpen size={12} />
-            Learning
-          </button>
         </div>
 
-        {tagAsLearning && (
+        {/* Zero-friction Horizontal Category Pill Strip */}
+        <div
+          className="filter-strip task-category-strip"
+          role="radiogroup"
+          aria-label="Task category"
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={!selectedCategory}
+            className={`filter-pill filter-pill--compact ${
+              !selectedCategory ? 'filter-pill--active' : ''
+            }`}
+            onClick={() => handleSelectComposerCategory(undefined)}
+          >
+            None
+          </button>
+          {preferences.categories.map((cat) => {
+            const active = selectedCategory === cat.name;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                className={`filter-pill filter-pill--compact ${
+                  active ? 'filter-pill--active' : ''
+                }`}
+                onClick={() => handleSelectComposerCategory(cat.name)}
+              >
+                <span
+                  className={`cat-dot cat-swatch--${cat.colorToken}`}
+                  style={active ? { background: '#ffffff' } : undefined}
+                />
+                {cat.name}
+              </button>
+            );
+          })}
+        </div>
+
+        {isComposerStudyCategory && (
           <ChapterPickerControl
             subjectId={draftSubjectId}
             chapterId={draftChapterId}

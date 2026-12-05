@@ -17,6 +17,7 @@ import {
   Search,
   Send,
   Sparkles,
+  Timer,
   Undo2,
 } from 'lucide-react';
 import {
@@ -44,6 +45,7 @@ import { useStrike } from '../state/StrikeContext';
 import {
   ChapterRevisionStatus,
   computeNextRevisionIntervalDays,
+  getExamCompressionProfile,
   getRevisionScheduleBuckets,
 } from '../state/revisionLogic';
 import { formatVaultFileSize } from '../utils/imageCompression';
@@ -59,6 +61,7 @@ interface RevisionPanelProps {
 }
 
 const BUDGET_OPTIONS: RevisionBudgetPreset[] = ['light', 'standard', 'deep'];
+const REBALANCE_SPREAD_OPTIONS = [3, 5, 7] as const;
 
 function isItemSnoozed(item: RevisionChecklistItem, todayKey: string): boolean {
   return Boolean(item.snoozedUntilDateKey && item.snoozedUntilDateKey > todayKey);
@@ -120,6 +123,7 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
     unsnoozeRevisionItem,
     sendRevisionItemToPlan,
     logManualChapterRevision,
+    rebalanceOverdueChapters,
   } = useStrike();
 
   const [subView, setSubView] = useState<RevisionSubView>('today');
@@ -135,11 +139,23 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
   const [vaultSearch, setVaultSearch] = useState('');
   const [vaultSubjectFilter, setVaultSubjectFilter] = useState<'all' | StudySubjectId>('all');
   const [vaultTagFilter, setVaultTagFilter] = useState<'all' | VaultResourceTag>('all');
+  const [showRebalanceConfirm, setShowRebalanceConfirm] = useState(false);
+  const [rebalanceSpreadDays, setRebalanceSpreadDays] = useState<number>(5);
 
   const hasGeminiKey = Boolean(preferences.geminiApiKey.trim());
   const activeRevisionModel = studySettings.revisionModel || DEFAULT_REVISION_GEMINI_MODEL;
   const coverageThreshold =
     studySettings.revisionCoverageThreshold ?? DEFAULT_REVISION_COVERAGE_THRESHOLD;
+
+  const examProfile = useMemo(
+    () =>
+      getExamCompressionProfile(
+        todayKey,
+        studySettings.targetExamDateKey,
+        studySettings.targetExamLabel
+      ),
+    [todayKey, studySettings.targetExamDateKey, studySettings.targetExamLabel]
+  );
 
   const scheduleBuckets = useMemo(
     () =>
@@ -321,6 +337,62 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
     }
   };
 
+  const overdueCount = scheduleBuckets.overdue.length;
+
+  const openRebalanceConfirm = () => {
+    const smartDefault = overdueCount <= 4 ? 3 : overdueCount <= 9 ? 5 : 7;
+    setRebalanceSpreadDays(smartDefault);
+    setShowRebalanceConfirm(true);
+  };
+
+  const renderRebalanceConfirmBar = () => (
+    <div className="rebalance-confirm-bar" role="group" aria-label="Rebalance overdue spread options">
+      <div className="row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
+        <span className="log-meta-note" style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
+          Spread across:
+        </span>
+        <div className="rebalance-spread-pills" role="radiogroup" aria-label="Spread days">
+          {REBALANCE_SPREAD_OPTIONS.map((days) => {
+            const active = rebalanceSpreadDays === days;
+            return (
+              <button
+                key={days}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                className={`filter-pill filter-pill--compact ${
+                  active ? 'filter-pill--active' : ''
+                }`}
+                onClick={() => setRebalanceSpreadDays(days)}
+              >
+                {days}d
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <div className="row-gap" style={{ justifyContent: 'flex-end' }}>
+        <button
+          type="button"
+          className="btn btn--secondary btn--sm btn--pill"
+          onClick={() => setShowRebalanceConfirm(false)}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="btn btn--primary btn--sm btn--pill"
+          onClick={() => {
+            rebalanceOverdueChapters(rebalanceSpreadDays);
+            setShowRebalanceConfirm(false);
+          }}
+        >
+          Apply
+        </button>
+      </div>
+    </div>
+  );
+
   const renderConfidencePicker = (
     chapterId: string,
     onPick: (confidence: RevisionConfidence) => void,
@@ -334,16 +406,22 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
       existing,
       volatilityLevel,
       confidence: 'shaky',
+      todayKey,
+      targetExamDateKey: studySettings.targetExamDateKey,
     });
     const okayDays = computeNextRevisionIntervalDays({
       existing,
       volatilityLevel,
       confidence: 'okay',
+      todayKey,
+      targetExamDateKey: studySettings.targetExamDateKey,
     });
     const solidDays = computeNextRevisionIntervalDays({
       existing,
       volatilityLevel,
       confidence: 'solid',
+      todayKey,
+      targetExamDateKey: studySettings.targetExamDateKey,
     });
 
     return (
@@ -508,8 +586,34 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
     );
   };
 
+  const examCountdownTone =
+    examProfile?.tier === 'final_stretch'
+      ? 'coral'
+      : examProfile?.tier === 'sprint' || examProfile?.tier === 'final_month'
+      ? 'amber'
+      : 'blue';
+
   return (
     <div className="stack-md">
+      {/* Compact Target Exam Countdown Pill */}
+      {examProfile && (
+        <div
+          className={`exam-countdown-pill exam-countdown-pill--${examCountdownTone}`}
+          role="status"
+          aria-label={`Target exam countdown: ${examProfile.label}`}
+        >
+          <span className="row-gap" style={{ gap: 6, minWidth: 0 }}>
+            <Timer size={13} style={{ flexShrink: 0 }} />
+            <span className="exam-countdown-label">{examProfile.label}</span>
+          </span>
+          <span className="exam-countdown-meta">
+            {examProfile.tier === 'normal'
+              ? studySettings.targetExamDateKey
+              : `${examProfile.examLabel} · max ${examProfile.maxIntervalDays}d`}
+          </span>
+        </div>
+      )}
+
       {/* Inner Segmented Control: Today | Vault | Schedule | Retention */}
       <div className="ios-segmented ios-segmented--compact" role="tablist" aria-label="Revision views">
         <button
@@ -612,6 +716,27 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
                 </>
               )}
             </button>
+
+            {overdueCount >= 3 && (
+              <div className="stack-sm" style={{ gap: 8 }}>
+                <div className="row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <span className="log-meta-note" style={{ color: 'var(--accent-coral)' }}>
+                    {overdueCount} overdue chapters in backlog
+                  </span>
+                  {!showRebalanceConfirm && (
+                    <button
+                      type="button"
+                      className="group-action-chip group-action-chip--primary"
+                      onClick={openRebalanceConfirm}
+                    >
+                      <CalendarClock size={11} />
+                      Rebalance Backlog
+                    </button>
+                  )}
+                </div>
+                {showRebalanceConfirm && renderRebalanceConfirmBar()}
+              </div>
+            )}
 
             {todayPlan && (
               <div className="stack-sm" style={{ gap: 6 }}>
@@ -1240,6 +1365,33 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
             </div>
           ) : (
             <>
+              {overdueCount >= 2 && (
+                <section className="rebalance-banner" aria-label="Overdue backlog rebalance">
+                  <div className="row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
+                    <div className="stack-sm" style={{ gap: 2 }}>
+                      <span className="rebalance-banner-title">
+                        {overdueCount} overdue chapters queued
+                      </span>
+                      <span className="field-hint">
+                        Spread your backlog across upcoming days while keeping the most urgent PCB
+                        chapters first.
+                      </span>
+                    </div>
+                    {!showRebalanceConfirm && (
+                      <button
+                        type="button"
+                        className="btn btn--tinted btn--sm btn--pill"
+                        onClick={openRebalanceConfirm}
+                      >
+                        <CalendarClock size={13} />
+                        Rebalance Backlog
+                      </button>
+                    )}
+                  </div>
+                  {showRebalanceConfirm && renderRebalanceConfirmBar()}
+                </section>
+              )}
+
               {renderScheduleSection('Overdue', deduplicatedSchedule.overdue, 'overdue')}
               {renderScheduleSection('Due Today', deduplicatedSchedule.dueToday, 'due')}
               {renderScheduleSection(

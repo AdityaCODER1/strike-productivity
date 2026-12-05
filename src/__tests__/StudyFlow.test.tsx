@@ -909,4 +909,171 @@ describe('Study Hub, NCERT Chapters, PYQs & Doubts end-to-end flows', () => {
       expect(screen.queryByText('Ray Optics Master Formula PDF')).not.toBeInTheDocument();
     });
   });
+
+  it('renders full multi-part Markdown + LaTeX Gemini explanations with KaTeX in DoubtDetailSheet without truncation', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        candidates: [
+          {
+            finishReason: 'STOP',
+            content: {
+              parts: [
+                { thought: true, text: 'Hidden internal thinking scratchpad.' },
+                {
+                  text: '**Step 1:** Recall the Nernst equation $E = E^\\circ - \\frac{0.059}{n}\\log Q$.\n\n',
+                },
+                {
+                  text: '\\[ \\Delta G = -nFE \\]\n\n**Exam Takeaway:** Always verify the number of electrons $n$ before calculating the final potential.',
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    } as unknown as Response);
+
+    render(<App />);
+
+    // Add Gemini API key
+    clickTab('Settings');
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'AIzaMathKey' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Gemini Settings/i }));
+
+    // Create a doubt and ask Gemini to explain
+    clickTab('Study');
+    fireEvent.click(screen.getByRole('tab', { name: /^Doubts/i }));
+    fireEvent.click(screen.getByRole('button', { name: /New Doubt/i }));
+    const composer = screen.getByRole('dialog');
+    fireEvent.click(within(composer).getByRole('radio', { name: 'Chemistry' }));
+    fireEvent.change(within(composer).getByLabelText(/Short Title/i), {
+      target: { value: 'Nernst and Gibbs free energy link' },
+    });
+    fireEvent.click(within(composer).getByRole('button', { name: /Save Doubt/i }));
+
+    fireEvent.click(screen.getByText('Nernst and Gibbs free energy link'));
+    const detailDialog = screen.getByRole('dialog');
+    fireEvent.click(within(detailDialog).getByRole('button', { name: /Ask Gemini to Explain/i }));
+
+    await waitFor(() => {
+      expect(
+        within(detailDialog).getByText(/Always verify the number of electrons/i)
+      ).toBeInTheDocument();
+    });
+
+    // Hidden thinking block is excluded, full end text is visible, and KaTeX markup rendered
+    expect(within(detailDialog).queryByText(/Hidden internal thinking/i)).not.toBeInTheDocument();
+    expect(within(detailDialog).getByText(/calculating the final potential/i)).toBeInTheDocument();
+    const katexNodes = detailDialog.querySelectorAll('.katex');
+    expect(katexNodes.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('sets Target Exam Date & Label in Settings, shows Exam Countdown Pill + compressed confidence previews, and rebalances overdue chapters in Schedule', () => {
+    const today = new Date();
+    const toLocalKey = (offsetDays: number) => {
+      const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() + offsetDays, 12, 0, 0);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    };
+
+    const examIn20Days = toLocalKey(20);
+    const fiveDaysAgo = toLocalKey(-5);
+    const threeDaysAgo = toLocalKey(-3);
+
+    // Seed 3 overdue chapters (Physics, Chemistry, Biology) in localStorage before rendering
+    localStorage.setItem(
+      'strike.chapterProgress.v1',
+      JSON.stringify({
+        'phy-12-ray-optics': {
+          chapterId: 'phy-12-ray-optics',
+          subjectId: 'physics',
+          coveragePercent: 80,
+          coverageSource: 'manual',
+          completedPyqYears: [2024],
+          revisionCount: 3,
+          lastRevisedDateKey: fiveDaysAgo,
+          nextDueDateKey: threeDaysAgo,
+          revisionIntervalDays: 15,
+          lastConfidence: 'solid',
+          updatedAt: 1000,
+        },
+        'chem-12-electrochemistry': {
+          chapterId: 'chem-12-electrochemistry',
+          subjectId: 'chemistry',
+          coveragePercent: 75,
+          coverageSource: 'manual',
+          completedPyqYears: [2024],
+          revisionCount: 2,
+          lastRevisedDateKey: fiveDaysAgo,
+          nextDueDateKey: threeDaysAgo,
+          revisionIntervalDays: 7,
+          lastConfidence: 'okay',
+          updatedAt: 1000,
+        },
+        'bio-11-plant-kingdom': {
+          chapterId: 'bio-11-plant-kingdom',
+          subjectId: 'biology',
+          coveragePercent: 70,
+          coverageSource: 'manual',
+          completedPyqYears: [],
+          revisionCount: 2,
+          lastRevisedDateKey: fiveDaysAgo,
+          nextDueDateKey: threeDaysAgo,
+          revisionIntervalDays: 7,
+          lastConfidence: 'okay',
+          updatedAt: 1000,
+        },
+      })
+    );
+
+    render(<App />);
+
+    // 1. Set Target Exam Date (20d out -> final_month, max 7d) & Target Exam Label in Settings
+    clickTab('Settings');
+    expect((screen.getByLabelText('Model') as HTMLSelectElement).value).toBe('gemini-4-hydrogen');
+    expect((screen.getByLabelText('Revision Planner Model') as HTMLSelectElement).value).toBe(
+      'gemini-3.5-flash-lite'
+    );
+
+    fireEvent.change(screen.getByLabelText('Target Exam Date'), {
+      target: { value: examIn20Days },
+    });
+    fireEvent.change(screen.getByLabelText('Target Exam Label'), {
+      target: { value: 'NEET 2027' },
+    });
+
+    // 2. Open Study -> Revise and confirm Exam Countdown Pill appears
+    clickTab('Study');
+    fireEvent.click(screen.getByRole('tab', { name: /^Revise$/i }));
+    expect(screen.getByText('20d left · Final Lap')).toBeInTheDocument();
+    expect(screen.getByText(/NEET 2027 · max 7d/i)).toBeInTheDocument();
+
+    // 3. Switch to Schedule -> check compressed confidence previews on R3 chapter (Solid capped at 7d)
+    fireEvent.click(screen.getByRole('tab', { name: /^Schedule/i }));
+    expect(screen.getByText('3 overdue chapters queued')).toBeInTheDocument();
+
+    const overdueSection = screen.getByRole('region', { name: /^Overdue$/i });
+    const rayOpticsRow = within(overdueSection)
+      .getByText('Ray Optics and Optical Instruments')
+      .closest('.revision-schedule-row')!;
+    fireEvent.click(within(rayOpticsRow as HTMLElement).getByRole('button', { name: /^Revised$/i }));
+    const confidenceGroup = within(rayOpticsRow as HTMLElement).getByRole('group', {
+      name: /Rate recall confidence/i,
+    });
+    // Without exam compression, R3 high-volatility Solid would be 32d; with 20d Final Lap cap, it is <= 7d
+    const solidBtn = within(confidenceGroup).getByRole('button', { name: /^Solid ·/i });
+    expect(solidBtn).toHaveTextContent('Solid · 7d');
+
+    // 4. Rebalance Backlog across 3d -> Overdue section clears and redistributes to Due Today & Next 7 Days
+    fireEvent.click(screen.getByRole('button', { name: /Rebalance Backlog/i }));
+    const spreadOptions = screen.getByRole('radiogroup', { name: /Spread days/i });
+    fireEvent.click(within(spreadOptions).getByRole('radio', { name: '3d' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Apply$/i }));
+
+    expect(screen.queryByRole('region', { name: /^Overdue$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: /^Due Today$/i })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: /^Next 7 Days$/i })).toBeInTheDocument();
+  });
 });
