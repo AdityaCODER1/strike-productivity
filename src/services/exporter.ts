@@ -7,6 +7,7 @@ import {
   DEFAULT_STUDY_SETTINGS,
   DailyRevisionPlan,
   DoubtItem,
+  HabitItem,
   LogEntry,
   MISTAKE_TYPE_META,
   MistakeItem,
@@ -16,6 +17,8 @@ import {
   TaskItem,
   VAULT_RESOURCE_TAG_META,
   VaultResource,
+  WeekdayIndex,
+  isValidHabitColorToken,
   isValidMistakeType,
   isValidRevisionActionMode,
   isValidRevisionBudgetPreset,
@@ -23,6 +26,12 @@ import {
   isValidVaultResourceTag,
   isValidVaultResourceType,
 } from '../types/models';
+import {
+  computeHabitStreak,
+  formatHabitScheduleLabel,
+  normalizeHabitWeekdays,
+  sortHabitsForDisplay,
+} from '../state/habitLogic';
 import { sortLogsForDisplay, sortTasksForDisplay } from '../state/taskLogLogic';
 import { toDateKey } from '../utils/date';
 import {
@@ -64,6 +73,7 @@ export interface StudyExportExtras {
   studySettings?: StudySettings;
   revisionPlans?: Record<string, DailyRevisionPlan>;
   vaultResources?: VaultResource[];
+  habits?: HabitItem[];
 }
 
 export function buildExportPayload(
@@ -73,6 +83,7 @@ export function buildExportPayload(
   now: Date = new Date(),
   extras?: StudyExportExtras
 ): StrikeExportPayload {
+  const hasHabits = Boolean(extras?.habits && extras.habits.length > 0);
   const hasVault = Boolean(extras?.vaultResources && extras.vaultResources.length > 0);
   const hasV4Revision = Boolean(
     hasVault ||
@@ -91,7 +102,7 @@ export function buildExportPayload(
   );
 
   return {
-    version: hasV4Revision ? 4 : hasMistakes ? 3 : hasV2Extras ? 2 : 1,
+    version: hasHabits ? 5 : hasV4Revision ? 4 : hasMistakes ? 3 : hasV2Extras ? 2 : 1,
     exportedAt: now.toISOString(),
     app: 'Strike',
     tasks: sortTasksForDisplay(tasks),
@@ -107,6 +118,7 @@ export function buildExportPayload(
     ...(hasVault
       ? { vaultResources: extras!.vaultResources!.map(sanitizeVaultResourceForExport) }
       : {}),
+    ...(hasHabits ? { habits: sortHabitsForDisplay(extras!.habits!) } : {}),
   };
 }
 
@@ -327,6 +339,23 @@ export function serializeToMarkdown(
       }
       lines.push('');
     }
+  }
+
+  const habits = sortHabitsForDisplay(extras?.habits ?? []);
+  if (habits.length > 0) {
+    lines.push('## Habits', '');
+    for (const habit of habits) {
+      const scheduleLabel = formatHabitScheduleLabel(habit);
+      const { currentStreak, bestStreak, last30Rate } = computeHabitStreak(habit, dateLabel);
+      const totalCheckIns = habit.completedDateKeys.length;
+      const archivedTag = habit.archived ? ' `[Archived]`' : '';
+      lines.push(
+        `- **${habit.title}**${archivedTag} (${scheduleLabel}) · Streak: ${currentStreak}d (Best ${bestStreak}d) · 30d: ${last30Rate}% · ${totalCheckIns} ${
+          totalCheckIns === 1 ? 'check-in' : 'check-ins'
+        }`
+      );
+    }
+    lines.push('');
   }
 
   return `${lines.join('\n').trim()}\n`;
@@ -732,6 +761,41 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
     }
   }
 
+  let habits: HabitItem[] | undefined;
+  if (Array.isArray(parsed.habits)) {
+    const sanitizedHabits: HabitItem[] = [];
+    for (const raw of parsed.habits) {
+      if (!raw || typeof raw !== 'object') continue;
+      if (typeof raw.id !== 'string' || typeof raw.title !== 'string' || !raw.title.trim()) continue;
+      const scheduleType = raw.scheduleType === 'weekdays' ? 'weekdays' : 'daily';
+      const rawWeekdays = Array.isArray(raw.weekdays) ? (raw.weekdays as WeekdayIndex[]) : [];
+      const completedDateKeys = Array.isArray(raw.completedDateKeys)
+        ? Array.from(
+            new Set(
+              raw.completedDateKeys.filter(
+                (k): k is string => typeof k === 'string' && DATE_KEY_RE.test(k)
+              )
+            )
+          ).sort((a, b) => b.localeCompare(a))
+        : [];
+      sanitizedHabits.push({
+        id: raw.id,
+        title: raw.title.trim(),
+        colorToken: isValidHabitColorToken(raw.colorToken) ? raw.colorToken : 'green',
+        scheduleType,
+        weekdays: normalizeHabitWeekdays(scheduleType, rawWeekdays),
+        completedDateKeys,
+        ...(raw.archived === true ? { archived: true } : {}),
+        order: typeof raw.order === 'number' && Number.isFinite(raw.order) ? raw.order : 0,
+        createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : Date.now(),
+        updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
+      });
+    }
+    if (sanitizedHabits.length > 0) {
+      habits = sortHabitsForDisplay(sanitizedHabits);
+    }
+  }
+
   const hasV4Revision = Boolean(
     (vaultResources && vaultResources.length > 0) ||
       (revisionPlans && Object.keys(revisionPlans).length > 0) ||
@@ -740,8 +804,10 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
       Boolean(studySettings?.targetExamLabel)
   );
 
-  const version: 1 | 2 | 3 | 4 =
-    parsed.version === 4 || hasV4Revision
+  const version: 1 | 2 | 3 | 4 | 5 =
+    (habits && habits.length > 0) || parsed.version === 5
+      ? 5
+      : parsed.version === 4 || hasV4Revision
       ? 4
       : parsed.version === 3 || (mistakes && mistakes.length > 0)
       ? 3
@@ -762,6 +828,7 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
     ...(studySettings ? { studySettings } : {}),
     ...(revisionPlans ? { revisionPlans } : {}),
     ...(vaultResources ? { vaultResources } : {}),
+    ...(habits ? { habits } : {}),
   };
 }
 

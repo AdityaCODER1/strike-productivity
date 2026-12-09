@@ -378,8 +378,54 @@ export interface VaultResource {
   updatedAt: number;
 }
 
+export type WeekdayIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+export type HabitScheduleType = 'daily' | 'weekdays';
+
+export const HABIT_COLOR_TOKENS: CategoryColorToken[] = [
+  'blue',
+  'green',
+  'amber',
+  'teal',
+  'coral',
+  'cyan',
+];
+
+export function isValidHabitColorToken(value: unknown): value is CategoryColorToken {
+  return (
+    value === 'blue' ||
+    value === 'green' ||
+    value === 'amber' ||
+    value === 'teal' ||
+    value === 'coral' ||
+    value === 'cyan'
+  );
+}
+
+export const CALENDAR_WEEK_DAYS: Array<{ day: WeekdayIndex; short: string; letter: string }> = [
+  { day: 1, short: 'Mon', letter: 'M' },
+  { day: 2, short: 'Tue', letter: 'T' },
+  { day: 3, short: 'Wed', letter: 'W' },
+  { day: 4, short: 'Thu', letter: 'T' },
+  { day: 5, short: 'Fri', letter: 'F' },
+  { day: 6, short: 'Sat', letter: 'S' },
+  { day: 0, short: 'Sun', letter: 'S' },
+];
+
+export interface HabitItem {
+  id: string;
+  title: string;
+  colorToken: CategoryColorToken;
+  scheduleType: HabitScheduleType;
+  weekdays: WeekdayIndex[];
+  completedDateKeys: string[];
+  archived?: boolean;
+  order: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface StrikeExportPayload {
-  version: 1 | 2 | 3 | 4;
+  version: 1 | 2 | 3 | 4 | 5;
   exportedAt: string;
   app: 'Strike';
   tasks: TaskItem[];
@@ -391,6 +437,7 @@ export interface StrikeExportPayload {
   studySettings?: StudySettings;
   revisionPlans?: Record<string, DailyRevisionPlan>;
   vaultResources?: VaultResource[];
+  habits?: HabitItem[];
 }
 
 export type ActiveTab = 'plan' | 'today' | 'study' | 'history' | 'settings';

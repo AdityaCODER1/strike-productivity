@@ -29,6 +29,7 @@ import {
   DailyRevisionPlan,
   DoubtItem,
   FirebaseWebConfig,
+  HabitItem,
   LogEntry,
   MistakeItem,
   TaskItem,
@@ -360,6 +361,22 @@ export function subscribeUserVaultResources(
   );
 }
 
+export function subscribeUserHabits(
+  db: Firestore,
+  uid: string,
+  onData: (habits: HabitItem[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  return onSnapshot(
+    collection(db, 'users', uid, 'habits'),
+    (snap) => {
+      const items = snap.docs.map((d) => d.data() as HabitItem);
+      onData(items);
+    },
+    (err) => onError(err)
+  );
+}
+
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
   return Object.fromEntries(Object.entries(obj).filter(([, value]) => value !== undefined));
 }
@@ -490,6 +507,22 @@ export async function deleteVaultResourceRemote(
   await deleteDoc(doc(db, 'users', uid, 'vaultResources', resourceId));
 }
 
+export async function upsertHabitRemote(
+  db: Firestore,
+  uid: string,
+  habit: HabitItem
+): Promise<void> {
+  await setDoc(doc(db, 'users', uid, 'habits', habit.id), stripUndefined({ ...habit }));
+}
+
+export async function deleteHabitRemote(
+  db: Firestore,
+  uid: string,
+  habitId: string
+): Promise<void> {
+  await deleteDoc(doc(db, 'users', uid, 'habits', habitId));
+}
+
 export async function savePreferencesRemote(
   db: Firestore,
   uid: string,
@@ -517,6 +550,8 @@ export async function syncBatchToRemote(
     upsertRevisionPlans?: DailyRevisionPlan[];
     upsertVaultResources?: VaultResource[];
     deleteVaultResourceIds?: string[];
+    upsertHabits?: HabitItem[];
+    deleteHabitIds?: string[];
     preferences?: UserPreferences;
   }
 ): Promise<void> {
@@ -566,6 +601,12 @@ export async function syncBatchToRemote(
   }
   for (const resourceId of payload.deleteVaultResourceIds ?? []) {
     batch.delete(doc(db, 'users', uid, 'vaultResources', resourceId));
+  }
+  for (const habit of payload.upsertHabits ?? []) {
+    batch.set(doc(db, 'users', uid, 'habits', habit.id), stripUndefined({ ...habit }));
+  }
+  for (const habitId of payload.deleteHabitIds ?? []) {
+    batch.delete(doc(db, 'users', uid, 'habits', habitId));
   }
   if (payload.preferences) {
     batch.set(

@@ -477,4 +477,82 @@ describe('exporter service', () => {
     expect(md).toContain('## Revision Tracker');
     expect(md).toContain('Target Exam: NEET 2027 (2027-05-02)');
   });
+
+  it('exports and restores v5 habits in JSON and ## Habits Markdown without changing v1-v4 when empty', () => {
+    // Empty habits should NOT bump version to 5
+    const emptyHabitsJson = serializeToJson(
+      sampleTasks,
+      sampleLogs,
+      DEFAULT_CATEGORIES,
+      new Date(2026, 11, 9, 12, 0, 0),
+      { habits: [] }
+    );
+    const restoredEmpty = parseImportJson(emptyHabitsJson);
+    expect(restoredEmpty.version).toBe(1);
+    expect(restoredEmpty.habits).toBeUndefined();
+
+    const extras = {
+      habits: [
+        {
+          id: 'habit_1',
+          title: 'Solve 30 Physics MCQs',
+          colorToken: 'green' as const,
+          scheduleType: 'daily' as const,
+          weekdays: [1, 2, 3, 4, 5, 6, 0] as Array<0 | 1 | 2 | 3 | 4 | 5 | 6>,
+          completedDateKeys: ['2026-12-09', '2026-12-08', '2026-12-07'],
+          order: 0,
+          createdAt: 10000,
+          updatedAt: 12000,
+        },
+        {
+          id: 'habit_2',
+          title: 'NCERT Biology Revision',
+          colorToken: 'blue' as const,
+          scheduleType: 'weekdays' as const,
+          weekdays: [1, 3, 5] as Array<0 | 1 | 2 | 3 | 4 | 5 | 6>,
+          completedDateKeys: ['2026-12-09', '2026-12-07'],
+          order: 1,
+          createdAt: 10500,
+          updatedAt: 12500,
+        },
+      ],
+    };
+
+    const json = serializeToJson(
+      sampleTasks,
+      sampleLogs,
+      DEFAULT_CATEGORIES,
+      new Date(2026, 11, 9, 12, 0, 0),
+      extras
+    );
+    const restored = parseImportJson(json);
+
+    expect(restored.version).toBe(5);
+    expect(restored.habits).toHaveLength(2);
+    expect(restored.habits?.[0]).toMatchObject({
+      id: 'habit_1',
+      title: 'Solve 30 Physics MCQs',
+      colorToken: 'green',
+      scheduleType: 'daily',
+      completedDateKeys: ['2026-12-09', '2026-12-08', '2026-12-07'],
+    });
+    expect(restored.habits?.[1]).toMatchObject({
+      id: 'habit_2',
+      title: 'NCERT Biology Revision',
+      scheduleType: 'weekdays',
+      weekdays: [1, 3, 5],
+      completedDateKeys: ['2026-12-09', '2026-12-07'],
+    });
+
+    const md = serializeToMarkdown(
+      sampleTasks,
+      sampleLogs,
+      new Date(2026, 11, 9, 12, 0, 0),
+      extras
+    );
+    expect(md).toContain('## Habits');
+    expect(md).toContain('**Solve 30 Physics MCQs** (Every day) · Streak: 3d');
+    expect(md).toContain('3 check-ins');
+    expect(md).toContain('**NCERT Biology Revision** (Mon · Wed · Fri) · Streak: 2d');
+  });
 });

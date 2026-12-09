@@ -20,6 +20,8 @@ import {
   DoubtItem,
   DoubtSource,
   FirebaseWebConfig,
+  HabitItem,
+  HabitScheduleType,
   LogEntry,
   MatchedOpenTaskItem,
   MistakeItem,
@@ -36,9 +38,18 @@ import {
   UserPreferences,
   VaultResource,
   VaultResourceTag,
+  WeekdayIndex,
+  isValidHabitColorToken,
   isValidMistakeType,
   isValidVaultResourceTag,
 } from '../types/models';
+import {
+  NewHabitInput,
+  createHabitRecord,
+  normalizeHabitWeekdays,
+  sortHabitsForDisplay,
+  toggleHabitCompletionLogic,
+} from './habitLogic';
 import {
   createTaskRecord,
   deferTodayTasksToTomorrowLogic,
@@ -89,6 +100,7 @@ import {
   FirebaseHandles,
   clearLocalFirebaseConfig,
   deleteDoubtRemote,
+  deleteHabitRemote,
   deleteLogRemote,
   deleteMistakeRemote,
   deleteTaskRemote,
@@ -104,6 +116,7 @@ import {
   subscribeToAuth,
   subscribeUserChapterProgress,
   subscribeUserDoubts,
+  subscribeUserHabits,
   subscribeUserLogs,
   subscribeUserMistakes,
   subscribeUserPreferences,
@@ -113,6 +126,7 @@ import {
   syncBatchToRemote,
   upsertChapterProgressRemote,
   upsertDoubtRemote,
+  upsertHabitRemote,
   upsertLogRemote,
   upsertMistakeRemote,
   upsertRevisionPlanRemote,
@@ -137,6 +151,7 @@ const STORAGE_KEYS = {
   mistakes: 'strike.mistakes.v1',
   revisionPlans: 'strike.revisionPlans.v1',
   vaultResources: 'strike.vaultResources.v1',
+  habits: 'strike.habits.v1',
   migratedDoubtsCategory: 'strike.migratedDoubtsCat.v1',
   migratedMistakesCategory: 'strike.migratedMistakesCat.v1',
 } as const;
@@ -213,6 +228,7 @@ interface StrikeContextValue {
   mistakes: MistakeItem[];
   revisionPlans: Record<string, DailyRevisionPlan>;
   vaultResources: VaultResource[];
+  habits: HabitItem[];
   localVaultBlobIds: string[];
   isGeneratingRevisionPlan: boolean;
   evaluatingChapterIds: string[];
@@ -358,6 +374,20 @@ interface StrikeContextValue {
   ) => void;
   deleteVaultResource: (resourceId: string) => void;
   resolveVaultResourceBlobUrl: (resourceId: string) => Promise<ResolvedVaultBlobUrl | null>;
+
+  // Custom Habits actions
+  addHabit: (input: {
+    title: string;
+    colorToken: CategoryColorToken;
+    scheduleType: HabitScheduleType;
+    weekdays: WeekdayIndex[];
+  }) => HabitItem | null;
+  updateHabit: (
+    habitId: string,
+    patch: Partial<Pick<HabitItem, 'title' | 'colorToken' | 'scheduleType' | 'weekdays' | 'archived'>>
+  ) => void;
+  toggleHabitCompletion: (habitId: string, dateKey?: string) => void;
+  deleteHabit: (habitId: string) => void;
 
   // Suggestion sheet actions
   acceptSuggestedTask: (suggestionId: string, bucket: TaskBucket) => void;
@@ -622,6 +652,9 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [vaultResources, setVaultResources] = useState<VaultResource[]>(() =>
     sortVaultResourcesForDisplay(loadLocalJson<VaultResource[]>(STORAGE_KEYS.vaultResources, []))
   );
+  const [habits, setHabits] = useState<HabitItem[]>(() =>
+    sortHabitsForDisplay(loadLocalJson<HabitItem[]>(STORAGE_KEYS.habits, []))
+  );
   const [localVaultBlobIds, setLocalVaultBlobIds] = useState<string[]>([]);
   const [isGeneratingRevisionPlan, setIsGeneratingRevisionPlan] = useState(false);
   const [evaluatingChapterIds, setEvaluatingChapterIds] = useState<string[]>([]);
@@ -648,6 +681,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const mistakesRef = useRef(mistakes);
   const revisionPlansRef = useRef(revisionPlans);
   const vaultResourcesRef = useRef(vaultResources);
+  const habitsRef = useRef(habits);
   const hydratedUidRef = useRef<string | null>(null);
 
   tasksRef.current = tasks;
@@ -658,6 +692,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   mistakesRef.current = mistakes;
   revisionPlansRef.current = revisionPlans;
   vaultResourcesRef.current = vaultResources;
+  habitsRef.current = habits;
 
   const studySettings = useMemo(
     () => normalizeStudySettings(preferences.studySettings),
@@ -826,6 +861,15 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [vaultResources]);
 
+  useEffect(() => {
+    habitsRef.current = habits;
+    try {
+      localStorage.setItem(STORAGE_KEYS.habits, JSON.stringify(habits));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [habits]);
+
   const showToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
     if (toastTimerRef.current) {
       window.clearTimeout(toastTimerRef.current);
@@ -917,6 +961,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     let initialMistakesMerged = false;
     let initialRevisionPlansMerged = false;
     let initialVaultMerged = false;
+    let initialHabitsMerged = false;
 
     const handleErr = (err: Error) => {
       setSyncError(err.message);
@@ -1108,6 +1153,27 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       handleErr
     );
 
+    const unsubHabits = subscribeUserHabits(
+      fbHandles.db,
+      uid,
+      (remoteHabits) => {
+        if (!initialHabitsMerged && hydratedUidRef.current !== uid) {
+          initialHabitsMerged = true;
+          const remoteIds = new Set(remoteHabits.map((h) => h.id));
+          const localOnly = habitsRef.current.filter((h) => !remoteIds.has(h.id));
+          if (localOnly.length > 0) {
+            void syncBatchToRemote(fbHandles.db, uid, { upsertHabits: localOnly }).catch(handleErr);
+            setHabits(sortHabitsForDisplay([...remoteHabits, ...localOnly]));
+          } else {
+            setHabits(sortHabitsForDisplay(remoteHabits));
+          }
+        } else {
+          setHabits(sortHabitsForDisplay(remoteHabits));
+        }
+      },
+      handleErr
+    );
+
     const unsubPrefs = subscribeUserPreferences(
       fbHandles.db,
       uid,
@@ -1140,6 +1206,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       unsubMistakes();
       unsubRevisionPlans();
       unsubVaultResources();
+      unsubHabits();
       unsubPrefs();
     };
   }, [fbHandles, user]);
@@ -3465,6 +3532,93 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [commitPreferences, showToast]
   );
 
+  // --- Custom Habits ---
+  const addHabit = useCallback(
+    (input: NewHabitInput): HabitItem | null => {
+      const trimmed = input.title.trim();
+      if (!trimmed) return null;
+      if (input.scheduleType === 'weekdays' && input.weekdays.length === 0) {
+        showToast('Pick at least one weekday', 'error');
+        return null;
+      }
+
+      const habit = createHabitRecord({ ...input, title: trimmed }, habitsRef.current);
+      setHabits((prev) => sortHabitsForDisplay([habit, ...prev]));
+      runRemote((db, uid) => upsertHabitRemote(db, uid, habit));
+      showToast(`Created habit "${habit.title}"`, 'success');
+      return habit;
+    },
+    [runRemote, showToast]
+  );
+
+  const updateHabit = useCallback(
+    (
+      habitId: string,
+      patch: Partial<Pick<HabitItem, 'title' | 'colorToken' | 'scheduleType' | 'weekdays' | 'archived'>>
+    ) => {
+      const existing = habitsRef.current.find((h) => h.id === habitId);
+      if (!existing) return;
+
+      const nextTitle =
+        patch.title !== undefined ? patch.title.trim() || existing.title : existing.title;
+      const nextScheduleType = patch.scheduleType ?? existing.scheduleType;
+      const rawNextWeekdays = patch.weekdays ?? existing.weekdays;
+      if (nextScheduleType === 'weekdays' && rawNextWeekdays.length === 0) {
+        showToast('Pick at least one weekday', 'error');
+        return;
+      }
+      const nextWeekdays = normalizeHabitWeekdays(nextScheduleType, rawNextWeekdays);
+      const nextColorToken =
+        patch.colorToken !== undefined && isValidHabitColorToken(patch.colorToken)
+          ? patch.colorToken
+          : existing.colorToken;
+
+      const updated: HabitItem = {
+        ...existing,
+        ...patch,
+        title: nextTitle,
+        colorToken: nextColorToken,
+        scheduleType: nextScheduleType,
+        weekdays: nextWeekdays,
+        updatedAt: Date.now(),
+      };
+
+      setHabits((prev) =>
+        sortHabitsForDisplay(prev.map((h) => (h.id === habitId ? updated : h)))
+      );
+      runRemote((db, uid) => upsertHabitRemote(db, uid, updated));
+      showToast(`Updated "${updated.title}"`, 'success');
+    },
+    [runRemote, showToast]
+  );
+
+  const toggleHabitCompletion = useCallback(
+    (habitId: string, dateKey?: string) => {
+      const targetDateKey = dateKey ?? todayKey;
+      const existing = habitsRef.current.find((h) => h.id === habitId);
+      if (!existing) return;
+
+      const updated = toggleHabitCompletionLogic(existing, targetDateKey);
+      setHabits((prev) =>
+        sortHabitsForDisplay(prev.map((h) => (h.id === habitId ? updated : h)))
+      );
+      runRemote((db, uid) => upsertHabitRemote(db, uid, updated));
+    },
+    [runRemote, todayKey]
+  );
+
+  const deleteHabit = useCallback(
+    (habitId: string) => {
+      const existing = habitsRef.current.find((h) => h.id === habitId);
+      setHabits((prev) => prev.filter((h) => h.id !== habitId));
+      runRemote((db, uid) => deleteHabitRemote(db, uid, habitId));
+      if (existing) {
+        showToast(`Deleted "${existing.title}"`, 'info');
+      }
+    },
+    [runRemote, showToast]
+  );
+
   // --- Backup Import ---
   const importBackupPayload = useCallback(
     (payload: StrikeExportPayload) => {
@@ -3517,11 +3671,18 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
 
+      const mergedHabitsMap = new Map<string, HabitItem>();
+      for (const h of habitsRef.current) mergedHabitsMap.set(h.id, h);
+      for (const h of payload.habits ?? []) {
+        mergedHabitsMap.set(h.id, h);
+      }
+
       const nextTasks = sortTasksForDisplay(Array.from(mergedTasksMap.values()));
       const nextLogs = sortLogsForDisplay(Array.from(mergedLogsMap.values()));
       const nextDoubts = sortDoubtsForDisplay(Array.from(mergedDoubtsMap.values()));
       const nextMistakes = sortMistakesForDisplay(Array.from(mergedMistakesMap.values()));
       const nextVaultResources = sortVaultResourcesForDisplay(Array.from(mergedVaultMap.values()));
+      const nextHabits = sortHabitsForDisplay(Array.from(mergedHabitsMap.values()));
       const nextPrefs: UserPreferences = {
         ...prefsRef.current,
         categories: payload.categories.length > 0 ? payload.categories : prefsRef.current.categories,
@@ -3538,6 +3699,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setMistakes(nextMistakes);
       setRevisionPlans(mergedRevisionPlans);
       setVaultResources(nextVaultResources);
+      setHabits(nextHabits);
       if (cachedImportedVaultIds.length > 0) {
         setLocalVaultBlobIds((prev) => Array.from(new Set([...prev, ...cachedImportedVaultIds])));
       }
@@ -3548,6 +3710,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const importedMistakesList = payload.mistakes ?? [];
       const importedRevisionPlansList = Object.values(payload.revisionPlans ?? {});
       const importedVaultList = payload.vaultResources ?? [];
+      const importedHabitsList = payload.habits ?? [];
 
       runRemote((db, uid) =>
         syncBatchToRemote(db, uid, {
@@ -3559,6 +3722,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           upsertRevisionPlans:
             importedRevisionPlansList.length > 0 ? importedRevisionPlansList : undefined,
           upsertVaultResources: importedVaultList.length > 0 ? importedVaultList : undefined,
+          upsertHabits: importedHabitsList.length > 0 ? importedHabitsList : undefined,
           preferences: nextPrefs,
         })
       );
@@ -3571,6 +3735,8 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         extraSummary.push(`${importedRevisionPlansList.length} revision plans`);
       if (importedVaultList.length > 0)
         extraSummary.push(`${importedVaultList.length} vault items`);
+      if (importedHabitsList.length > 0)
+        extraSummary.push(`${importedHabitsList.length} habits`);
 
       showToast(
         `Imported ${payload.tasks.length} tasks, ${payload.logs.length} logs${
@@ -3665,6 +3831,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       mistakes,
       revisionPlans,
       vaultResources,
+      habits,
       localVaultBlobIds,
       isGeneratingRevisionPlan,
       evaluatingChapterIds,
@@ -3716,6 +3883,10 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateVaultResource,
       deleteVaultResource,
       resolveVaultResourceBlobUrl,
+      addHabit,
+      updateHabit,
+      toggleHabitCompletion,
+      deleteHabit,
       acceptSuggestedTask,
       dismissSuggestedTask,
       acceptMatchedTask,
@@ -3756,6 +3927,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       mistakes,
       revisionPlans,
       vaultResources,
+      habits,
       localVaultBlobIds,
       isGeneratingRevisionPlan,
       evaluatingChapterIds,
@@ -3807,6 +3979,10 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateVaultResource,
       deleteVaultResource,
       resolveVaultResourceBlobUrl,
+      addHabit,
+      updateHabit,
+      toggleHabitCompletion,
+      deleteHabit,
       acceptSuggestedTask,
       dismissSuggestedTask,
       acceptMatchedTask,

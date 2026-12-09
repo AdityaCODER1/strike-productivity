@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowRight,
+  Check,
   CheckCircle2,
   Loader2,
   PenLine,
@@ -15,6 +17,7 @@ import {
   isStudyTaggedCategory,
 } from '../data/ncertCatalog';
 import { useStrike } from '../state/StrikeContext';
+import { isHabitScheduledOnDate } from '../state/habitLogic';
 import {
   LogEntry,
   MISTAKE_TYPES,
@@ -22,9 +25,10 @@ import {
   MistakeType,
 } from '../types/models';
 import { BrainDumpFocusMode } from '../services/gemini';
-import { formatFullDateSubtitle, formatTimeShort, toDateKey } from '../utils/date';
+import { formatFullDateSubtitle, formatTimeShort } from '../utils/date';
 import { CategoryBadge } from '../components/CategoryBadge';
 import { ChapterPickerControl, ChapterTagChip } from '../components/ChapterPickerControl';
+import { HabitsPanel } from '../components/HabitsPanel';
 import { LogEditSheet } from '../components/LogEditSheet';
 
 interface TodayViewProps {
@@ -33,7 +37,9 @@ interface TodayViewProps {
 
 export const TodayView: React.FC<TodayViewProps> = ({ onOpenSettings }) => {
   const {
+    todayKey,
     logs,
+    habits,
     preferences,
     studySettings,
     pendingSuggestions,
@@ -42,9 +48,11 @@ export const TodayView: React.FC<TodayViewProps> = ({ onOpenSettings }) => {
     addManualLog,
     addDoubt,
     addMistake,
+    toggleHabitCompletion,
     showToast,
   } = useStrike();
 
+  const [activeSection, setActiveSection] = useState<'log' | 'habits'>('log');
   const [dumpText, setDumpText] = useState('');
   const [dumpMode, setDumpMode] = useState<BrainDumpFocusMode>('all');
   const [dumpError, setDumpError] = useState<string | null>(null);
@@ -59,7 +67,6 @@ export const TodayView: React.FC<TodayViewProps> = ({ onOpenSettings }) => {
   const [manualCorrectionNote, setManualCorrectionNote] = useState('');
   const [editingEntry, setEditingEntry] = useState<LogEntry | null>(null);
 
-  const todayKey = toDateKey();
   const hasGeminiKey = Boolean(preferences.geminiApiKey.trim());
   const isManualStudyCat = isStudyTaggedCategory(manualCategory);
   const isManualMistakeCat = isMistakesCategoryName(manualCategory);
@@ -67,6 +74,17 @@ export const TodayView: React.FC<TodayViewProps> = ({ onOpenSettings }) => {
   const todayLogs = useMemo(
     () => logs.filter((entry) => entry.dateKey === todayKey),
     [logs, todayKey]
+  );
+
+  const todayScheduledHabits = useMemo(
+    () => habits.filter((h) => !h.archived && isHabitScheduledOnDate(h, todayKey)),
+    [habits, todayKey]
+  );
+
+  const todayCompletedHabitsCount = useMemo(
+    () =>
+      todayScheduledHabits.filter((h) => h.completedDateKeys.includes(todayKey)).length,
+    [todayScheduledHabits, todayKey]
   );
 
   const handleBrainDumpSubmit = async (e: React.FormEvent) => {
@@ -143,13 +161,93 @@ export const TodayView: React.FC<TodayViewProps> = ({ onOpenSettings }) => {
         </div>
         <div className="header-pill">
           <span>
-            {todayLogs.length} {todayLogs.length === 1 ? 'entry' : 'entries'}
+            {activeSection === 'habits'
+              ? `${todayCompletedHabitsCount}/${todayScheduledHabits.length} today`
+              : `${todayLogs.length} ${todayLogs.length === 1 ? 'entry' : 'entries'}`}
           </span>
         </div>
       </header>
 
-      {/* Brain Dump / Manual Composer Card */}
-      <section className="ios-card" aria-label="Daily activity input">
+      <div className="ios-segmented today-section-tabs" role="tablist" aria-label="Today sections">
+        <button
+          id="today-tab-log"
+          type="button"
+          role="tab"
+          aria-selected={activeSection === 'log'}
+          className={`ios-segmented-btn ${
+            activeSection === 'log' ? 'ios-segmented-btn--active' : ''
+          }`}
+          onClick={() => setActiveSection('log')}
+        >
+          Daily Log
+        </button>
+        <button
+          id="today-tab-habits"
+          type="button"
+          role="tab"
+          aria-selected={activeSection === 'habits'}
+          className={`ios-segmented-btn ${
+            activeSection === 'habits' ? 'ios-segmented-btn--active' : ''
+          }`}
+          onClick={() => setActiveSection('habits')}
+        >
+          Habits
+        </button>
+      </div>
+
+      {activeSection === 'habits' ? (
+        <HabitsPanel />
+      ) : (
+        <>
+          {todayScheduledHabits.length > 0 && (
+            <section className="ios-card today-habits-card" aria-label="Today's Habits">
+              <div className="row-between">
+                <div className="row-gap">
+                  <h2 className="ios-group-title">Today&apos;s Habits</h2>
+                  <span className="ios-group-count">
+                    {todayCompletedHabitsCount}/{todayScheduledHabits.length} done
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="group-action-chip group-action-chip--primary"
+                  onClick={() => setActiveSection('habits')}
+                >
+                  Heat Map
+                  <ArrowRight size={12} />
+                </button>
+              </div>
+
+              <div className="today-habits-pills">
+                {todayScheduledHabits.map((habit) => {
+                  const done = habit.completedDateKeys.includes(todayKey);
+                  return (
+                    <button
+                      key={habit.id}
+                      type="button"
+                      aria-pressed={done}
+                      className={`today-habit-pill ${
+                        done ? `today-habit-pill--done habit-accent--${habit.colorToken}` : ''
+                      }`}
+                      onClick={() => toggleHabitCompletion(habit.id, todayKey)}
+                    >
+                      <span
+                        className={`today-habit-check ${
+                          done ? 'today-habit-check--done' : `cat-swatch--${habit.colorToken}`
+                        }`}
+                      >
+                        {done && <Check size={10} strokeWidth={3} />}
+                      </span>
+                      <span className="today-habit-pill-title">{habit.title}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Brain Dump / Manual Composer Card */}
+          <section className="ios-card" aria-label="Daily activity input">
         <div className="row-between">
           <div className="ios-segmented" role="tablist" aria-label="Input mode">
             <button
@@ -453,6 +551,8 @@ export const TodayView: React.FC<TodayViewProps> = ({ onOpenSettings }) => {
           )}
         </div>
       </section>
+        </>
+      )}
 
       <LogEditSheet entry={editingEntry} onClose={() => setEditingEntry(null)} />
     </>

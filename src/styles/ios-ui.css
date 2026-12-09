@@ -2369,6 +2369,574 @@ button {
   gap: 6px;
 }
 
+/* Custom Habit Tracker & Calendar-Week Heat Map */
+.today-section-tabs {
+  width: 100%;
+}
+
+.today-habits-card {
+  gap: 10px;
+  padding: 13px 14px;
+}
+
+.today-habits-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.today-habit-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px 6px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated-2);
+  border: 1px solid var(--border-hairline);
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--text-primary);
+  max-width: 100%;
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.12s var(--ease-spring);
+}
+
+.today-habit-pill:active {
+  transform: scale(0.96);
+}
+
+.today-habit-pill--done {
+  background: rgba(48, 209, 88, 0.16);
+  border-color: rgba(48, 209, 88, 0.42);
+  color: var(--text-primary);
+}
+
+.today-habit-pill--done.habit-accent--blue {
+  background: var(--accent-blue-soft);
+  border-color: rgba(10, 132, 255, 0.42);
+}
+
+.today-habit-pill--done.habit-accent--green {
+  background: var(--accent-green-soft);
+  border-color: rgba(48, 209, 88, 0.45);
+}
+
+.today-habit-pill--done.habit-accent--amber {
+  background: var(--accent-amber-soft);
+  border-color: rgba(255, 159, 10, 0.45);
+}
+
+.today-habit-pill--done.habit-accent--teal {
+  background: var(--accent-teal-soft);
+  border-color: rgba(100, 210, 255, 0.42);
+}
+
+.today-habit-pill--done.habit-accent--coral {
+  background: var(--accent-coral-soft);
+  border-color: rgba(255, 69, 58, 0.45);
+}
+
+.today-habit-pill--done.habit-accent--cyan {
+  background: var(--accent-cyan-soft);
+  border-color: rgba(90, 200, 250, 0.45);
+}
+
+.today-habit-check {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.today-habit-check--done {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  opacity: 1;
+}
+
+.today-habit-pill-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.habit-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.habit-week-range {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.habit-week-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.habit-week-nav button:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.habit-filter-select {
+  width: auto;
+  min-width: 136px;
+  max-width: 62%;
+  padding: 6px 30px 6px 10px;
+  font-size: 13px;
+  border-radius: 10px;
+}
+
+/* 7-Day Calendar Week Heat Strip — fits cleanly in 1 row on 375px screens */
+.habit-week-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.habit-week-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 2px;
+  border-radius: 12px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-elevated-2);
+  color: var(--text-primary);
+  transition: transform 0.14s var(--ease-spring), border-color 0.16s ease, background-color 0.16s ease;
+  font-variant-numeric: tabular-nums;
+}
+
+.habit-week-cell:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.habit-week-cell--lvl-0 {
+  background: #1c1c20;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.habit-week-cell--lvl-1 {
+  background: rgba(48, 209, 88, 0.16);
+  border-color: rgba(48, 209, 88, 0.28);
+}
+
+.habit-week-cell--lvl-2 {
+  background: rgba(48, 209, 88, 0.3);
+  border-color: rgba(48, 209, 88, 0.44);
+}
+
+.habit-week-cell--lvl-3 {
+  background: rgba(48, 209, 88, 0.48);
+  border-color: rgba(48, 209, 88, 0.62);
+}
+
+.habit-week-cell--lvl-4 {
+  background: rgba(48, 209, 88, 0.72);
+  border-color: rgba(114, 240, 146, 0.78);
+  color: #ffffff;
+}
+
+.habit-week-cell--rest {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: rgba(255, 255, 255, 0.05);
+  color: var(--text-tertiary);
+}
+
+.habit-week-cell--future {
+  background: rgba(255, 255, 255, 0.02);
+  border-color: rgba(255, 255, 255, 0.04);
+  color: var(--text-tertiary);
+  opacity: 0.46;
+  cursor: not-allowed;
+}
+
+.habit-week-cell--today {
+  border-color: rgba(10, 132, 255, 0.65);
+}
+
+.habit-week-cell--selected {
+  outline: 2px solid #ffffff;
+  outline-offset: 1px;
+}
+
+.habit-week-cell-day {
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  opacity: 0.78;
+}
+
+.habit-week-cell-num {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.habit-week-cell-ratio {
+  font-size: 9.5px;
+  font-weight: 650;
+  opacity: 0.88;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+/* 10-Week Trend Grid */
+.habit-trend-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.habit-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.habit-legend-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: inline-block;
+}
+
+.habit-multiweek-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.habit-multiweek-wrap::-webkit-scrollbar {
+  display: none;
+}
+
+.habit-multiweek-labels {
+  display: grid;
+  grid-template-rows: repeat(7, 1fr);
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.habit-multiweek-day-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 16px;
+}
+
+.habit-multiweek-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(10, minmax(16px, 1fr));
+  gap: 4px;
+}
+
+.habit-multiweek-col {
+  display: grid;
+  grid-template-rows: repeat(7, 16px);
+  gap: 4px;
+}
+
+.habit-trend-cell {
+  width: 100%;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  transition: transform 0.12s var(--ease-spring), outline-color 0.12s ease;
+}
+
+.habit-trend-cell:active:not(:disabled) {
+  transform: scale(0.88);
+}
+
+.habit-trend-cell--selected {
+  outline: 1.5px solid #ffffff;
+  outline-offset: 1px;
+}
+
+/* Custom Habit Rows */
+.habit-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 13px 14px;
+}
+
+.habit-row + .habit-row::before {
+  left: 14px;
+}
+
+.habit-row-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.habit-row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.habit-row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.habit-row-title {
+  font-size: 15.5px;
+  font-weight: 560;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.habit-row-title--done {
+  color: var(--text-secondary);
+}
+
+.habit-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.habit-rest-pill {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+}
+
+.habit-streak-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--accent-amber);
+  font-variant-numeric: tabular-nums;
+}
+
+.habit-checkbox--rest {
+  border-style: dashed;
+  opacity: 0.65;
+}
+
+.habit-checkbox--blue {
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
+}
+
+.habit-checkbox--green {
+  background: var(--accent-green);
+  border-color: var(--accent-green);
+}
+
+.habit-checkbox--amber {
+  background: var(--accent-amber);
+  border-color: var(--accent-amber);
+}
+
+.habit-checkbox--teal {
+  background: var(--accent-teal);
+  border-color: var(--accent-teal);
+}
+
+.habit-checkbox--coral {
+  background: var(--accent-coral);
+  border-color: var(--accent-coral);
+}
+
+.habit-checkbox--cyan {
+  background: var(--accent-cyan);
+  border-color: var(--accent-cyan);
+}
+
+/* Inline 7-Day Habit Mini Heat Strip */
+.habit-mini-week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+  padding-left: 36px;
+}
+
+.habit-mini-cell {
+  height: 24px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  transition: transform 0.12s var(--ease-spring), background-color 0.15s ease;
+}
+
+.habit-mini-cell:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.habit-mini-cell--pending {
+  background: var(--bg-elevated-2);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--text-secondary);
+}
+
+.habit-mini-cell--rest {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: rgba(255, 255, 255, 0.05);
+  color: var(--text-tertiary);
+}
+
+.habit-mini-cell--future {
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--text-tertiary);
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.habit-mini-cell--done {
+  color: #ffffff;
+}
+
+.habit-mini-cell--done.habit-accent--blue {
+  background: var(--accent-blue);
+}
+
+.habit-mini-cell--done.habit-accent--green {
+  background: var(--accent-green);
+}
+
+.habit-mini-cell--done.habit-accent--amber {
+  background: var(--accent-amber);
+  color: #111113;
+}
+
+.habit-mini-cell--done.habit-accent--teal {
+  background: var(--accent-teal);
+  color: #0b161c;
+}
+
+.habit-mini-cell--done.habit-accent--coral {
+  background: var(--accent-coral);
+}
+
+.habit-mini-cell--done.habit-accent--cyan {
+  background: var(--accent-cyan);
+  color: #0b161c;
+}
+
+.habit-mini-cell--selected {
+  outline: 1.5px solid rgba(255, 255, 255, 0.85);
+  outline-offset: 1px;
+}
+
+/* Composer Weekday Pills */
+.habit-day-pills-row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.habit-day-pill {
+  height: 36px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated-2);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.12s var(--ease-spring), background-color 0.15s ease, color 0.15s ease;
+}
+
+.habit-day-pill:active {
+  transform: scale(0.92);
+}
+
+.habit-day-pill--active {
+  border-color: transparent;
+  color: #ffffff;
+}
+
+.habit-day-pill--active.habit-accent--blue {
+  background: var(--accent-blue);
+}
+
+.habit-day-pill--active.habit-accent--green {
+  background: var(--accent-green);
+}
+
+.habit-day-pill--active.habit-accent--amber {
+  background: var(--accent-amber);
+  color: #111113;
+}
+
+.habit-day-pill--active.habit-accent--teal {
+  background: var(--accent-teal);
+  color: #0b161c;
+}
+
+.habit-day-pill--active.habit-accent--coral {
+  background: var(--accent-coral);
+}
+
+.habit-day-pill--active.habit-accent--cyan {
+  background: var(--accent-cyan);
+  color: #0b161c;
+}
+
+.habit-preset-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 /* Desktop framing refinement */
 @media (min-width: 560px) {
   .app-shell {
