@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   Link2,
   Loader2,
+  NotebookText,
   Plus,
   RefreshCw,
   Search,
@@ -62,6 +63,16 @@ interface RevisionPanelProps {
 
 const BUDGET_OPTIONS: RevisionBudgetPreset[] = ['light', 'standard', 'deep'];
 const REBALANCE_SPREAD_OPTIONS = [3, 5, 7] as const;
+
+function getMarkdownPreviewSnippet(markdown?: string): string {
+  if (!markdown) return '';
+  const compact = markdown
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[#>*_`~|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return compact.length > 110 ? `${compact.slice(0, 109).trimEnd()}…` : compact;
+}
 
 function isItemSnoozed(item: RevisionChecklistItem, todayKey: string): boolean {
   return Boolean(item.snoozedUntilDateKey && item.snoozedUntilDateKey > todayKey);
@@ -282,9 +293,9 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
       if (q) {
         const chap = getChapterById(item.chapterId);
         const tagLabel = VAULT_RESOURCE_TAG_META[item.tag]?.label ?? '';
-        const hay = `${item.title} ${item.note ?? ''} ${item.fileName ?? ''} ${tagLabel} ${
-          chap?.title ?? ''
-        }`.toLowerCase();
+        const hay = `${item.title} ${item.note ?? ''} ${item.markdownContent ?? ''} ${
+          item.fileName ?? ''
+        } ${tagLabel} ${chap?.title ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1117,7 +1128,7 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
                 type="search"
                 className="ios-input"
                 style={{ paddingLeft: 36, fontSize: 14.5 }}
-                placeholder="Search trends, formula PDFs, or chapters…"
+                placeholder="Search notes, formulas, trends, PDFs, or chapters…"
                 value={vaultSearch}
                 onChange={(e) => setVaultSearch(e.target.value)}
               />
@@ -1231,8 +1242,14 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
                       const tagMeta = VAULT_RESOURCE_TAG_META[item.tag];
                       const hasLocalCopy =
                         item.resourceType === 'link' ||
+                        item.resourceType === 'markdown' ||
                         Boolean(item.inlineDataUrl) ||
                         localVaultBlobIdSet.has(item.id);
+                      const subtitleText =
+                        item.note ||
+                        (item.resourceType === 'markdown'
+                          ? getMarkdownPreviewSnippet(item.markdownContent)
+                          : '');
 
                       return (
                         <button
@@ -1256,6 +1273,8 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
                                 <FileText size={16} />
                               ) : item.resourceType === 'image' ? (
                                 <ImageIcon size={16} />
+                              ) : item.resourceType === 'markdown' ? (
+                                <NotebookText size={16} />
                               ) : (
                                 <Link2 size={16} />
                               )}
@@ -1264,9 +1283,9 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
 
                           <div className="revision-schedule-main" style={{ flex: 1 }}>
                             <span className="revision-item-title">{item.title}</span>
-                            {item.note && (
-                              <span className="field-hint" style={{ margin: 0 }}>
-                                {item.note}
+                            {subtitleText && (
+                              <span className="field-hint vault-md-snippet">
+                                {subtitleText}
                               </span>
                             )}
                             <div className="revision-meta-row">
@@ -1319,7 +1338,7 @@ export const RevisionPanel: React.FC<RevisionPanelProps> = ({
                 </p>
                 <p className="empty-state-subtitle">
                   {vaultResources.length === 0
-                    ? 'Store crisp photos of NCERT trends & volatile facts, formula PDFs, or Google Drive links per chapter for instant revision on the go.'
+                    ? 'Store Markdown + LaTeX shortnotes, crisp photos of NCERT trends & volatile facts, formula PDFs, or Google Drive links per chapter for instant revision on the go.'
                     : 'Try clearing your search or switching subject/tag filters.'}
                 </p>
                 {vaultResources.length === 0 && (

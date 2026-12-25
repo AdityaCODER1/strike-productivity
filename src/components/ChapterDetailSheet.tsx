@@ -11,6 +11,7 @@ import {
   Image as ImageIcon,
   Link2,
   Loader2,
+  NotebookText,
   Pause,
   Play,
   Plus,
@@ -555,7 +556,7 @@ export const ChapterDetailSheet: React.FC<ChapterDetailSheetProps> = ({
                   onClick={() => onAddVaultItem(chapter)}
                 >
                   <Plus size={12} />
-                  Add PDF / Photo
+                  Add PDF / Photo / Note
                 </button>
               )}
             </div>
@@ -576,6 +577,8 @@ export const ChapterDetailSheet: React.FC<ChapterDetailSheetProps> = ({
                         <FileText size={15} style={{ color: 'var(--accent-coral)', flexShrink: 0 }} />
                       ) : item.resourceType === 'image' ? (
                         <ImageIcon size={15} style={{ color: 'var(--accent-blue)', flexShrink: 0 }} />
+                      ) : item.resourceType === 'markdown' ? (
+                        <NotebookText size={15} style={{ color: 'var(--accent-green)', flexShrink: 0 }} />
                       ) : (
                         <Link2 size={15} style={{ color: 'var(--accent-teal)', flexShrink: 0 }} />
                       )}
@@ -602,7 +605,8 @@ export const ChapterDetailSheet: React.FC<ChapterDetailSheetProps> = ({
               </div>
             ) : (
               <p className="field-hint" style={{ margin: 0 }}>
-                Save trend photos, formula PDFs, or Google Drive links for {chapter.title}.
+                Save Markdown + LaTeX shortnotes, trend photos, formula PDFs, or Google Drive links
+                for {chapter.title}.
               </p>
             )}
           </div>

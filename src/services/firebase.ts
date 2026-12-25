@@ -390,7 +390,9 @@ function sanitizeVaultResourceForFirestore(resource: VaultResource): Record<stri
       : null;
   return stripUndefined({
     ...resource,
-    inlineDataUrl: resource.resourceType === 'link' ? null : safeInline,
+    inlineDataUrl:
+      resource.resourceType === 'link' || resource.resourceType === 'markdown' ? null : safeInline,
+    markdownContent: resource.resourceType === 'markdown' ? resource.markdownContent : undefined,
   });
 }
 

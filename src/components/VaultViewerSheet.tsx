@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Cloud,
+  Copy,
   Download,
   ExternalLink,
   FileText,
@@ -18,6 +19,7 @@ import { getChapterById, getSubjectMeta } from '../data/ncertCatalog';
 import { VAULT_RESOURCE_TAG_META, VaultResource } from '../types/models';
 import { useStrike } from '../state/StrikeContext';
 import { formatVaultFileSize } from '../utils/imageCompression';
+import { RichMathMarkdown } from './RichMathMarkdown';
 
 interface VaultViewerSheetProps {
   resource: VaultResource | null;
@@ -58,7 +60,7 @@ export const VaultViewerSheet: React.FC<VaultViewerSheetProps> = ({
   const reattachInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!resource || resource.resourceType === 'link') {
+    if (!resource || resource.resourceType === 'link' || resource.resourceType === 'markdown') {
       setResolvedUrl(null);
       setIsLoadingBlob(false);
       setReattachError(null);
@@ -133,6 +135,45 @@ export const VaultViewerSheet: React.FC<VaultViewerSheetProps> = ({
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);
+  };
+
+  const handleCopyMarkdown = async () => {
+    const content = resource.markdownContent ?? '';
+    try {
+      if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+        throw new Error('Clipboard unavailable');
+      }
+      await navigator.clipboard.writeText(content);
+      showToast('Copied Markdown note', 'success');
+    } catch {
+      showToast('Could not copy Markdown to clipboard', 'error');
+    }
+  };
+
+  const handleDownloadMarkdown = () => {
+    const content = resource.markdownContent ?? '';
+    const safeBase =
+      resource.title
+        .trim()
+        .replace(/[^a-z0-9-_]+/gi, '_')
+        .replace(/^_+|_+$/g, '') || 'vault-note';
+    const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      showToast('Download is not supported in this browser', 'error');
+      return;
+    }
+    const blobUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = blobUrl;
+    anchor.download = `${safeBase}.md`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => {
+      if (typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(blobUrl);
+      }
+    }, 1000);
   };
 
   const handleReattachFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -244,7 +285,31 @@ export const VaultViewerSheet: React.FC<VaultViewerSheetProps> = ({
         )}
 
         {/* Content Viewer Body */}
-        {resource.resourceType === 'link' ? (
+        {resource.resourceType === 'markdown' ? (
+          <div className="stack-sm">
+            <div className="vault-viewer-markdown">
+              <RichMathMarkdown content={resource.markdownContent ?? ''} />
+            </div>
+            <div className="row-gap">
+              <button
+                type="button"
+                className="btn btn--tinted btn--sm btn--full"
+                onClick={() => void handleCopyMarkdown()}
+              >
+                <Copy size={14} />
+                Copy Markdown
+              </button>
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm btn--full"
+                onClick={handleDownloadMarkdown}
+              >
+                <Download size={14} />
+                Download .md
+              </button>
+            </div>
+          </div>
+        ) : resource.resourceType === 'link' ? (
           <div className="study-coverage-box" style={{ gap: 12 }}>
             <div className="row-gap" style={{ gap: 10 }}>
               <span className="vault-type-badge vault-type-badge--link">

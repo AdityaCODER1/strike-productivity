@@ -188,6 +188,14 @@ export async function prepareImageForVisionAndStorage(file: File): Promise<Prepa
 
 export const MAX_CLOUD_INLINE_BYTES = 450 * 1024; // 450 KB (safely under Firestore 1 MiB cap)
 export const MAX_VAULT_PDF_BYTES = 30 * 1024 * 1024; // 30 MB local offline PDF cap
+export const MAX_VAULT_MARKDOWN_BYTES = 200 * 1024; // 200 KB UTF-8 limit per Markdown note
+
+export function getUtf8ByteLength(text: string): number {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text).byteLength;
+  }
+  return text.length;
+}
 
 export interface PreparedVaultImage {
   blob: Blob;

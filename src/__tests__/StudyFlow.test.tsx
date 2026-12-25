@@ -1076,4 +1076,115 @@ describe('Study Hub, NCERT Chapters, PYQs & Doubts end-to-end flows', () => {
     expect(screen.getByRole('region', { name: /^Due Today$/i })).toBeInTheDocument();
     expect(screen.getByRole('region', { name: /^Next 7 Days$/i })).toBeInTheDocument();
   });
+
+  it('creates, previews, persists, searches, views, and edits a Markdown + LaTeX + GFM table note in Chapter Study Vault', async () => {
+    render(<App />);
+
+    // 1. Navigate to Study -> Revise -> Vault and open Add modal
+    clickTab('Study');
+    fireEvent.click(screen.getByRole('tab', { name: /^Revise$/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Vault$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Add File \/ Link/i }));
+
+    const composer = screen.getByRole('dialog');
+    fireEvent.click(within(composer).getByRole('tab', { name: /^Markdown Note$/i }));
+
+    // Switching to Markdown Note defaults tag from 'trends' to 'short_notes'
+    expect(within(composer).getByRole('radio', { name: 'Short Notes' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+
+    const initialMarkdown = [
+      '## Electrochemistry Core Formulas',
+      '- Nernst equation: $E = E^\\circ - \\frac{0.059}{n}\\log Q$',
+      '',
+      '\\[ \\Delta G = -nFE \\]',
+      '',
+      '| Cell Type | Spontaneity |',
+      '| --- | --- |',
+      '| Galvanic | Spontaneous |',
+      '| Electrolytic | Non-spontaneous |',
+    ].join('\n');
+
+    fireEvent.change(within(composer).getByLabelText(/^Title$/i), {
+      target: { value: 'Nernst & Gibbs Revision Sheet' },
+    });
+    fireEvent.change(within(composer).getByLabelText(/Markdown and LaTeX content/i), {
+      target: { value: initialMarkdown },
+    });
+
+    // Toggle Preview tab before saving and confirm KaTeX + GFM table render
+    fireEvent.click(within(composer).getByRole('tab', { name: /^Preview$/i }));
+    expect(composer.querySelectorAll('.katex').length).toBeGreaterThanOrEqual(2);
+    expect(composer.querySelector('table')).toBeInTheDocument();
+    expect(within(composer).getByText('Galvanic')).toBeInTheDocument();
+
+    // Save to Vault
+    fireEvent.click(within(composer).getByRole('button', { name: /Save to Vault/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    // 2. Verify localStorage persistence keeps markdownContent intact with syncState: 'cloud'
+    const storedVaultRaw = localStorage.getItem('strike.vaultResources.v1');
+    expect(storedVaultRaw).toBeTruthy();
+    const storedVault = JSON.parse(storedVaultRaw!) as Array<{
+      resourceType: string;
+      markdownContent?: string;
+      syncState: string;
+      inlineDataUrl?: string | null;
+    }>;
+    expect(storedVault).toHaveLength(1);
+    expect(storedVault[0]).toMatchObject({
+      resourceType: 'markdown',
+      syncState: 'cloud',
+      inlineDataUrl: null,
+    });
+    expect(storedVault[0].markdownContent).toContain('\\Delta G = -nFE');
+
+    // 3. Search Vault by a term inside the Markdown body
+    const searchInput = screen.getByPlaceholderText(/Search notes, formulas/i);
+    fireEvent.change(searchInput, { target: { value: 'Electrolytic' } });
+    expect(screen.getByText('Nernst & Gibbs Revision Sheet')).toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: 'NonexistentReagentXYZ' } });
+    expect(screen.queryByText('Nernst & Gibbs Revision Sheet')).not.toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: 'Nernst' } });
+    expect(screen.getByText('Nernst & Gibbs Revision Sheet')).toBeInTheDocument();
+
+    // 4. Open note in VaultViewerSheet -> confirm KaTeX + table render -> Edit Details -> update & verify
+    fireEvent.click(screen.getByText('Nernst & Gibbs Revision Sheet'));
+    const viewer = screen.getByRole('dialog');
+    expect(viewer.querySelectorAll('.katex').length).toBeGreaterThanOrEqual(2);
+    expect(viewer.querySelector('table')).toBeInTheDocument();
+    expect(within(viewer).getByRole('button', { name: /Copy Markdown/i })).toBeInTheDocument();
+    expect(within(viewer).getByRole('button', { name: /Download \.md/i })).toBeInTheDocument();
+
+    fireEvent.click(within(viewer).getByRole('button', { name: /Edit Details/i }));
+    const editDialog = screen.getByRole('dialog');
+    const updatedMarkdown = [
+      '## Updated Kohlrausch Law Sheet',
+      '- Molar conductivity: $\\Lambda_m^\\circ = \\lambda_+^\\circ + \\lambda_-^\\circ$',
+      '',
+      '$$\\alpha = \\frac{\\Lambda_m}{\\Lambda_m^\\circ}$$',
+    ].join('\n');
+
+    fireEvent.change(within(editDialog).getByLabelText(/Markdown and LaTeX content/i), {
+      target: { value: updatedMarkdown },
+    });
+    fireEvent.click(within(editDialog).getByRole('button', { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    // Clear search, re-open note, and verify updated content renders with KaTeX
+    fireEvent.change(searchInput, { target: { value: '' } });
+    fireEvent.click(screen.getByText('Nernst & Gibbs Revision Sheet'));
+    const reopenedViewer = screen.getByRole('dialog');
+    expect(within(reopenedViewer).getByText('Updated Kohlrausch Law Sheet')).toBeInTheDocument();
+    expect(reopenedViewer.querySelectorAll('.katex').length).toBeGreaterThanOrEqual(2);
+  });
 });

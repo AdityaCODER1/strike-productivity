@@ -318,7 +318,7 @@ export interface FirebaseWebConfig {
   appId: string;
 }
 
-export type VaultResourceType = 'image' | 'pdf' | 'link';
+export type VaultResourceType = 'image' | 'pdf' | 'link' | 'markdown';
 export type VaultResourceTag =
   | 'trends'
   | 'volatile_facts'
@@ -357,7 +357,7 @@ export function isValidVaultResourceTag(value: unknown): value is VaultResourceT
 }
 
 export function isValidVaultResourceType(value: unknown): value is VaultResourceType {
-  return value === 'image' || value === 'pdf' || value === 'link';
+  return value === 'image' || value === 'pdf' || value === 'link' || value === 'markdown';
 }
 
 export interface VaultResource {
@@ -372,6 +372,7 @@ export interface VaultResource {
   mimeType?: string;
   sizeBytes?: number;
   externalUrl?: string;
+  markdownContent?: string;
   inlineDataUrl?: string | null;
   syncState: VaultSyncState;
   createdAt: number;

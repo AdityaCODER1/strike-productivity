@@ -93,7 +93,9 @@ import {
 } from '../services/vaultFileCache';
 import {
   MAX_CLOUD_INLINE_BYTES,
+  MAX_VAULT_MARKDOWN_BYTES,
   MAX_VAULT_PDF_BYTES,
+  getUtf8ByteLength,
   prepareVaultImageFile,
 } from '../utils/imageCompression';
 import {
@@ -208,6 +210,15 @@ export interface NewVaultLinkInput {
   tag: VaultResourceTag;
   note?: string;
   externalUrl: string;
+}
+
+export interface NewVaultMarkdownInput {
+  subjectId: StudySubjectId;
+  chapterId: string;
+  title: string;
+  tag: VaultResourceTag;
+  note?: string;
+  markdownContent: string;
 }
 
 export interface ResolvedVaultBlobUrl {
@@ -365,11 +376,15 @@ interface StrikeContextValue {
   // Chapter Study Vault actions
   addVaultFileResource: (input: NewVaultFileInput) => Promise<VaultResource>;
   addVaultLinkResource: (input: NewVaultLinkInput) => VaultResource;
+  addVaultMarkdownResource: (input: NewVaultMarkdownInput) => VaultResource;
   reattachVaultFile: (resourceId: string, file: File) => Promise<void>;
   updateVaultResource: (
     resourceId: string,
     patch: Partial<
-      Pick<VaultResource, 'title' | 'tag' | 'note' | 'subjectId' | 'chapterId' | 'externalUrl'>
+      Pick<
+        VaultResource,
+        'title' | 'tag' | 'note' | 'subjectId' | 'chapterId' | 'externalUrl' | 'markdownContent'
+      >
     >
   ) => void;
   deleteVaultResource: (resourceId: string) => void;
@@ -749,7 +764,12 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       const idSet = new Set(ids);
       const needsHydration = vaultResourcesRef.current.filter(
-        (r) => r.syncState === 'cloud' && r.resourceType !== 'link' && !r.inlineDataUrl && idSet.has(r.id)
+        (r) =>
+          r.syncState === 'cloud' &&
+          r.resourceType !== 'link' &&
+          r.resourceType !== 'markdown' &&
+          !r.inlineDataUrl &&
+          idSet.has(r.id)
       );
       if (needsHydration.length === 0) return;
 
@@ -1120,7 +1140,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         // Cache any cloud-synced inline images / small PDFs into local IndexedDB for offline viewing
         const cachedIds: string[] = [];
         for (const res of remoteResources) {
-          if (res.inlineDataUrl && res.resourceType !== 'link') {
+          if (res.inlineDataUrl && res.resourceType !== 'link' && res.resourceType !== 'markdown') {
             try {
               const blob = dataUrlToBlob(res.inlineDataUrl);
               void saveVaultBlobLocal(res.id, blob);
@@ -2866,6 +2886,57 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [runRemote, showToast]
   );
 
+  const addVaultMarkdownResource = useCallback(
+    (input: NewVaultMarkdownInput): VaultResource => {
+      const trimmedContent = input.markdownContent.trim();
+      if (!trimmedContent) {
+        throw new Error('Write or paste some Markdown note content first.');
+      }
+      const byteLength = getUtf8ByteLength(trimmedContent);
+      if (byteLength > MAX_VAULT_MARKDOWN_BYTES) {
+        throw new Error('Markdown note exceeds the 200 KB limit.');
+      }
+
+      const chap = getChapterById(input.chapterId);
+      const subjectId = chap?.subjectId ?? input.subjectId;
+      const chapterId = chap?.id ?? input.chapterId;
+      const firstHeading = trimmedContent
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^#+\s*/, '').trim())
+        .find((line) => line.length > 0);
+      const cleanTitle =
+        input.title.trim() ||
+        (firstHeading ? firstHeading.slice(0, 80) : '') ||
+        (chap ? `${chap.title} Notes` : 'Chapter Note');
+      const cleanNote = input.note?.trim() || undefined;
+      const tag = isValidVaultResourceTag(input.tag) ? input.tag : 'short_notes';
+      const now = Date.now();
+
+      const resource: VaultResource = {
+        id: createId('vault'),
+        subjectId,
+        chapterId,
+        title: cleanTitle,
+        resourceType: 'markdown',
+        tag,
+        ...(cleanNote ? { note: cleanNote } : {}),
+        mimeType: 'text/markdown',
+        sizeBytes: byteLength,
+        markdownContent: trimmedContent,
+        inlineDataUrl: null,
+        syncState: 'cloud',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      setVaultResources((prev) => sortVaultResourcesForDisplay([resource, ...prev]));
+      runRemote((db, uid) => upsertVaultResourceRemote(db, uid, resource));
+      showToast(`Saved note "${cleanTitle}" to Vault`, 'success');
+      return resource;
+    },
+    [runRemote, showToast]
+  );
+
   const reattachVaultFile = useCallback(
     async (resourceId: string, file: File): Promise<void> => {
       const existing = vaultResourcesRef.current.find((r) => r.id === resourceId);
@@ -2923,7 +2994,10 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     (
       resourceId: string,
       patch: Partial<
-        Pick<VaultResource, 'title' | 'tag' | 'note' | 'subjectId' | 'chapterId' | 'externalUrl'>
+        Pick<
+          VaultResource,
+          'title' | 'tag' | 'note' | 'subjectId' | 'chapterId' | 'externalUrl' | 'markdownContent'
+        >
       >
     ) => {
       const existing = vaultResourcesRef.current.find((r) => r.id === resourceId);
@@ -2937,6 +3011,21 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ? normalizeVaultExternalUrl(patch.externalUrl)
           : existing.externalUrl;
 
+      let nextMarkdownContent = existing.markdownContent;
+      let nextSizeBytes = existing.sizeBytes;
+      if (existing.resourceType === 'markdown' && patch.markdownContent !== undefined) {
+        const trimmedMd = patch.markdownContent.trim();
+        if (!trimmedMd) {
+          throw new Error('Markdown note content cannot be empty.');
+        }
+        const byteLength = getUtf8ByteLength(trimmedMd);
+        if (byteLength > MAX_VAULT_MARKDOWN_BYTES) {
+          throw new Error('Markdown note exceeds the 200 KB limit.');
+        }
+        nextMarkdownContent = trimmedMd;
+        nextSizeBytes = byteLength;
+      }
+
       const updated: VaultResource = {
         ...existing,
         subjectId: chap?.subjectId ?? patch.subjectId ?? existing.subjectId,
@@ -2948,6 +3037,15 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : existing.tag,
         ...(nextNote ? { note: nextNote } : { note: undefined }),
         ...(nextUrl ? { externalUrl: nextUrl } : {}),
+        ...(existing.resourceType === 'markdown'
+          ? {
+              markdownContent: nextMarkdownContent,
+              sizeBytes: nextSizeBytes,
+              mimeType: existing.mimeType || 'text/markdown',
+              inlineDataUrl: null,
+              syncState: 'cloud' as const,
+            }
+          : {}),
         updatedAt: Date.now(),
       };
 
@@ -2972,7 +3070,9 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const resolveVaultResourceBlobUrl = useCallback(
     async (resourceId: string): Promise<ResolvedVaultBlobUrl | null> => {
       const resource = vaultResourcesRef.current.find((r) => r.id === resourceId);
-      if (!resource || resource.resourceType === 'link') return null;
+      if (!resource || resource.resourceType === 'link' || resource.resourceType === 'markdown') {
+        return null;
+      }
 
       const localBlob = await loadVaultBlobLocal(resourceId);
       if (localBlob) {
@@ -3660,7 +3760,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const cachedImportedVaultIds: string[] = [];
       for (const v of payload.vaultResources ?? []) {
         mergedVaultMap.set(v.id, v);
-        if (v.inlineDataUrl && v.resourceType !== 'link') {
+        if (v.inlineDataUrl && v.resourceType !== 'link' && v.resourceType !== 'markdown') {
           try {
             const blob = dataUrlToBlob(v.inlineDataUrl);
             void saveVaultBlobLocal(v.id, blob);
@@ -3879,6 +3979,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       rebalanceOverdueChapters,
       addVaultFileResource,
       addVaultLinkResource,
+      addVaultMarkdownResource,
       reattachVaultFile,
       updateVaultResource,
       deleteVaultResource,
@@ -3975,6 +4076,7 @@ export const StrikeProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       rebalanceOverdueChapters,
       addVaultFileResource,
       addVaultLinkResource,
+      addVaultMarkdownResource,
       reattachVaultFile,
       updateVaultResource,
       deleteVaultResource,

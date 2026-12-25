@@ -36,8 +36,10 @@ import { sortLogsForDisplay, sortTasksForDisplay } from '../state/taskLogLogic';
 import { toDateKey } from '../utils/date';
 import {
   MAX_CLOUD_INLINE_BYTES,
+  MAX_VAULT_MARKDOWN_BYTES,
   estimateDataUrlBytes,
   formatVaultFileSize,
+  getUtf8ByteLength,
 } from '../utils/imageCompression';
 
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -62,7 +64,12 @@ function sanitizeVaultResourceForExport(resource: VaultResource): VaultResource 
     estimateDataUrlBytes(resource.inlineDataUrl) <= MAX_CLOUD_INLINE_BYTES;
   return {
     ...resource,
-    inlineDataUrl: resource.resourceType === 'link' ? null : keepInline ? resource.inlineDataUrl : null,
+    inlineDataUrl:
+      resource.resourceType === 'link' || resource.resourceType === 'markdown'
+        ? null
+        : keepInline
+        ? resource.inlineDataUrl
+        : null,
   };
 }
 
@@ -324,7 +331,13 @@ export function serializeToMarkdown(
       lines.push(`### ${heading}`);
       for (const item of items) {
         const typeLabel =
-          item.resourceType === 'pdf' ? 'PDF' : item.resourceType === 'image' ? 'Image' : 'Link';
+          item.resourceType === 'pdf'
+            ? 'PDF'
+            : item.resourceType === 'image'
+            ? 'Image'
+            : item.resourceType === 'markdown'
+            ? 'Note'
+            : 'Link';
         const tagLabel = VAULT_RESOURCE_TAG_META[item.tag]?.shortLabel ?? item.tag;
         const sizeStr = item.sizeBytes ? ` · ${formatVaultFileSize(item.sizeBytes)}` : '';
         const syncStr = item.syncState === 'local_only' ? ' · On Device' : ' · Synced';
@@ -335,6 +348,13 @@ export function serializeToMarkdown(
         lines.push(`- **[${typeLabel}]** ${item.title} \`${tagLabel}\`${sizeStr}${syncStr}${linkPart}`);
         if (item.note) {
           lines.push(`  - Note: ${item.note}`);
+        }
+        if (item.resourceType === 'markdown' && item.markdownContent?.trim()) {
+          lines.push('');
+          for (const bodyLine of item.markdownContent.trim().split(/\r?\n/)) {
+            lines.push(bodyLine.length > 0 ? `  > ${bodyLine}` : '  >');
+          }
+          lines.push('');
         }
       }
       lines.push('');
@@ -717,8 +737,20 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
           : undefined;
       if (raw.resourceType === 'link' && !externalUrl) continue;
 
+      let markdownContent: string | undefined;
+      let markdownSizeBytes: number | undefined;
+      if (raw.resourceType === 'markdown') {
+        if (typeof raw.markdownContent !== 'string' || !raw.markdownContent.trim()) continue;
+        const trimmedMd = raw.markdownContent.trim();
+        const mdBytes = getUtf8ByteLength(trimmedMd);
+        if (mdBytes > MAX_VAULT_MARKDOWN_BYTES) continue;
+        markdownContent = trimmedMd;
+        markdownSizeBytes = mdBytes;
+      }
+
       const rawInline =
         raw.resourceType !== 'link' &&
+        raw.resourceType !== 'markdown' &&
         typeof raw.inlineDataUrl === 'string' &&
         raw.inlineDataUrl.startsWith('data:') &&
         estimateDataUrlBytes(raw.inlineDataUrl) <= MAX_CLOUD_INLINE_BYTES
@@ -726,11 +758,25 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
           : null;
 
       const syncState: VaultResource['syncState'] =
-        raw.resourceType === 'link'
+        raw.resourceType === 'link' || raw.resourceType === 'markdown'
           ? 'cloud'
           : raw.syncState === 'local_only' || !rawInline
           ? 'local_only'
           : 'cloud';
+
+      const mimeType =
+        typeof raw.mimeType === 'string' && raw.mimeType.trim()
+          ? raw.mimeType.trim()
+          : raw.resourceType === 'markdown'
+          ? 'text/markdown'
+          : undefined;
+
+      const sizeBytes =
+        raw.resourceType === 'markdown'
+          ? markdownSizeBytes
+          : typeof raw.sizeBytes === 'number' && Number.isFinite(raw.sizeBytes) && raw.sizeBytes >= 0
+          ? Math.floor(raw.sizeBytes)
+          : undefined;
 
       sanitizedVault.push({
         id: raw.id,
@@ -743,14 +789,14 @@ export function parseImportJson(rawJson: string): StrikeExportPayload {
         ...(typeof raw.fileName === 'string' && raw.fileName.trim()
           ? { fileName: raw.fileName.trim() }
           : {}),
-        ...(typeof raw.mimeType === 'string' && raw.mimeType.trim()
-          ? { mimeType: raw.mimeType.trim() }
-          : {}),
-        ...(typeof raw.sizeBytes === 'number' && Number.isFinite(raw.sizeBytes) && raw.sizeBytes >= 0
-          ? { sizeBytes: Math.floor(raw.sizeBytes) }
-          : {}),
+        ...(mimeType ? { mimeType } : {}),
+        ...(sizeBytes !== undefined ? { sizeBytes } : {}),
         ...(externalUrl ? { externalUrl } : {}),
-        inlineDataUrl: syncState === 'cloud' && raw.resourceType !== 'link' ? rawInline : null,
+        ...(markdownContent ? { markdownContent } : {}),
+        inlineDataUrl:
+          syncState === 'cloud' && raw.resourceType !== 'link' && raw.resourceType !== 'markdown'
+            ? rawInline
+            : null,
         syncState,
         createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : Date.now(),
         updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),

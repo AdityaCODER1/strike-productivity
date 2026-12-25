@@ -555,4 +555,86 @@ describe('exporter service', () => {
     expect(md).toContain('3 check-ins');
     expect(md).toContain('**NCERT Biology Revision** (Mon · Wed · Fri) · Streak: 2d');
   });
+
+  it('round-trips markdown VaultResource with LaTeX in JSON and exports **[Note]** body under ## Chapter Vault', () => {
+    const noteBody = [
+      '## Electrochemistry Formula Sheet',
+      '- Nernst equation: $E = E^\\circ - \\frac{0.059}{n}\\log Q$',
+      '',
+      '$$\\Delta G^\\circ = -nFE^\\circ$$',
+      '',
+      '| Cell | Sign of $\\Delta G$ |',
+      '| --- | --- |',
+      '| Galvanic | Negative |',
+    ].join('\n');
+
+    const extras = {
+      vaultResources: [
+        {
+          id: 'vault_md_1',
+          subjectId: 'chemistry' as const,
+          chapterId: 'chem-12-electrochemistry',
+          title: 'Electrochemistry Nernst Shortnotes',
+          resourceType: 'markdown' as const,
+          tag: 'short_notes' as const,
+          note: 'Revise before physical chem mock',
+          mimeType: 'text/markdown',
+          sizeBytes: new TextEncoder().encode(noteBody).byteLength,
+          markdownContent: noteBody,
+          inlineDataUrl: null,
+          syncState: 'cloud' as const,
+          createdAt: 14000,
+          updatedAt: 14500,
+        },
+      ],
+    };
+
+    const json = serializeToJson(
+      sampleTasks,
+      sampleLogs,
+      DEFAULT_CATEGORIES,
+      new Date(2026, 11, 9, 12, 0, 0),
+      extras
+    );
+    const restored = parseImportJson(json);
+
+    expect(restored.version).toBe(4);
+    expect(restored.vaultResources).toHaveLength(1);
+    expect(restored.vaultResources?.[0]).toMatchObject({
+      id: 'vault_md_1',
+      resourceType: 'markdown',
+      tag: 'short_notes',
+      mimeType: 'text/markdown',
+      markdownContent: noteBody,
+      inlineDataUrl: null,
+      syncState: 'cloud',
+    });
+    expect(restored.vaultResources?.[0].sizeBytes).toBe(new TextEncoder().encode(noteBody).byteLength);
+
+    // Invalid empty markdown entries should be skipped safely on import
+    const parsedPayload = JSON.parse(json) as { vaultResources: Array<Record<string, unknown>> };
+    parsedPayload.vaultResources.push({
+      id: 'vault_md_empty',
+      subjectId: 'chemistry',
+      chapterId: 'chem-12-electrochemistry',
+      title: 'Empty Note',
+      resourceType: 'markdown',
+      tag: 'short_notes',
+      markdownContent: '   ',
+      syncState: 'cloud',
+    });
+    const restoredWithInvalid = parseImportJson(JSON.stringify(parsedPayload));
+    expect(restoredWithInvalid.vaultResources).toHaveLength(1);
+
+    const md = serializeToMarkdown(
+      sampleTasks,
+      sampleLogs,
+      new Date(2026, 11, 9, 12, 0, 0),
+      extras
+    );
+    expect(md).toContain('## Chapter Vault');
+    expect(md).toContain('**[Note]** Electrochemistry Nernst Shortnotes `Short Notes`');
+    expect(md).toContain('  > ## Electrochemistry Formula Sheet');
+    expect(md).toContain('  > $$\\Delta G^\\circ = -nFE^\\circ$$');
+  });
 });
